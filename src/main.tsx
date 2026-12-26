@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowRight, CircleHelp, Dices, Headphones, Link2, MessageCircle, Plus, Radio, RefreshCw, UserRound, UsersRound, X } from 'lucide-react'
 import '@fontsource-variable/manrope'
@@ -25,6 +25,12 @@ function Help({ close }: { close: () => void }) {
 }
 function App() {
   const { session, connected, pending, error, linkId, enter, leave } = useSession()
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    if (!pending) { setSlow(false); return }
+    const timer = window.setTimeout(() => setSlow(true), 5000)
+    return () => clearTimeout(timer)
+  }, [pending])
   const [help, setHelp] = useState(false)
   const [install,setInstall]=useState(false)
   const [name, setName] = useState('')
@@ -68,6 +74,7 @@ function App() {
         <button data-testid="enter" className="primary full" disabled={pending}>
           {pending ? <><RefreshCw className="spin" />Подключаемся…</> : linkId ? <>Войти в комнату<ArrowRight /></> : <><Plus />Создать комнату</>}
         </button>
+        {pending && slow && <div role="status">После простоя сервер может запускаться около минуты. Повторяем подключение автоматически.</div>}
         {(missing || error) && <div className="error" role="alert">{missing ? 'Введите ник или нажмите на кубики.' : error}</div>}
         {linkId && <a className="back-home" href={home}>{error ? 'Создать свою комнату' : <><X />Отменить</>}</a>}
       </form>

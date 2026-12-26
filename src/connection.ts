@@ -3,7 +3,12 @@ import { io } from 'socket.io-client'
 import type { Connection, Result, Session } from '../shared/protocol'
 import { home, server, invitation as invite, roomPath } from './routes'
 
-export const socket: Connection = io(server, { autoConnect: false, timeout: 65000 })
+// Keep the initial handshake and room request on the same connection. Some
+// proxies lose the polling session while upgrading it to a WebSocket.
+export const socket: Connection = io(server, {
+  autoConnect: false, transports: ['websocket', 'polling'],
+  tryAllTransports: true, upgrade: false, timeout: 15000,
+})
 const unavailable = 'Нет связи с сервером. Попробуйте ещё раз.'
 export async function request<T>(promise: Promise<Result<T>>): Promise<T> {
   try {
@@ -43,6 +48,44 @@ function sample(sent: number, now: number) {
   offset = samples.reduce((best, s) => s.delay < best.delay ? s : best).offset
 }
 
+function waitForConnection(deadline: number) {
+  return new Promise<void>((resolve, reject) => {
+    function connected() {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = window.setTimeout(() => {
+      socket.off('connect', connected)
+      reject(new Error(unavailable))
+    }, Math.max(0, deadline - performance.now()))
+    socket.once('connect', connected)
+    if (!socket.active) socket.connect()
+  })
+}
+
+// Retry only admission after a broken transport. A refusal from the server
+// is final, and player commands and chat messages are never replayed here.
+async function admit(name: string, roomId?: string, token?: string) {
+  const deadline = performance.now() + 90000
+  for (let attempt = 0; attempt < 4 && performance.now() < deadline; attempt++) {
+    if (!socket.connected) await waitForConnection(deadline)
+    const sent = performance.now()
+    const id = socket.id
+    try {
+      const reply = await (roomId
+        ? socket.timeout(10000).emitWithAck('join', { name, roomId, token })
+        : socket.timeout(10000).emitWithAck('create', { name }))
+      return { reply, sent }
+    } catch {
+      if (!socket.active) return null // explicitly left or replaced in another tab
+      // Lost acknowledgement on a still-open socket. Start a fresh session
+      // before retrying so a previous request cannot leave this socket seated.
+      if (socket.connected && socket.id === id) socket.disconnect().connect()
+    }
+  }
+  throw new Error(unavailable)
+}
+
 export function useSession() {
   const ticket = useRef<Ticket | null>(readTicket())
   const [session, setSession] = useState<Session | null>(null)
@@ -58,24 +101,17 @@ export function useSession() {
     setError('')
     setPending(true)
     try {
-      // Wait for the first transport, including a possible free-host cold start.
-      // Never buffer an expired "create room" on an offline socket.
-      if (!socket.connected) await new Promise<void>((resolve, reject) => {
-        function connected() {
-          clearTimeout(timer)
-          resolve()
-        }
-        const timer = window.setTimeout(() => {
-          socket.off('connect', connected)
-          reject(new Error(unavailable))
-        }, 70000)
-        socket.once('connect', connected)
-        socket.connect()
-      })
-      const sent = performance.now()
-      const data = await request<Session>(roomId
-        ? socket.timeout(10000).emitWithAck('join', { name, roomId, token })
-        : socket.timeout(10000).emitWithAck('create', { name }))
+      const result = await admit(name, roomId, token)
+      if (!result) return
+      const { reply, sent } = result
+      if (!reply.ok) {
+        if (ticket.current) remember(ticket.current, true)
+        ticket.current = null
+        setSession(null)
+        setError(reply.error)
+        return
+      }
+      const data = reply.data
       samples = []
       sample(sent, data.now)
       ticket.current = { name, roomId: data.room.id, token: data.token }
@@ -86,11 +122,6 @@ export function useSession() {
       setSession(data)
       setConnected(true)
     } catch (e) {
-      if (socket.connected && ticket.current) {
-        remember(ticket.current, true)
-        ticket.current = null
-        setSession(null)
-      }
       setError((e as Error).message)
     } finally {
       joining.current = false
@@ -105,6 +136,7 @@ export function useSession() {
     }
     function disconnect() { setConnected(false) }
     function replaced() {
+      if (ticket.current) remember(ticket.current, true)
       ticket.current = null
       setConnected(false)
       setSession(null)
@@ -121,12 +153,8 @@ export function useSession() {
     socket.on('connect', connect).on('disconnect', disconnect).on('replaced', replaced)
     socket.on('room', room => setSession(s => s?.room.id === room.id ? { ...s, room } : s))
     socket.on('message', m => setSession(s => s && { ...s, messages: [...s.messages.slice(-99), m] }))
-    socket.on('connect_error', () => {
-      if (!ticket.current) return
-      setPending(false)
-      setError(unavailable)
-    })
     socket.connect()
+    if (ticket.current) connect()
     const timer = window.setInterval(syncClock, 12000)
     window.addEventListener('popstate', reload)
     document.addEventListener('visibilitychange', syncClock)
