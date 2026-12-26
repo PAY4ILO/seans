@@ -9,7 +9,7 @@ export function Install({close}:{close:()=>void}) {
   const edge = navigator.userAgent.includes('Edg/')
   return <Dialog title="Установить расширение" close={close}>
     <p>Только для ведущего. Расширение позволяет ставить на паузу видео на исходном сайте. Сам показ работает и без него.</p>
-    <a className="primary full zip" href="/seans-extension.zip" download><Download/>Скачать ZIP</a>
+    <a className="primary full zip" href={import.meta.env.BASE_URL + 'seans-extension.zip'} download><Download/>Скачать ZIP</a>
     <ol className="guide">
       <li>Распакуйте архив в отдельную папку.</li>
       <li>Откройте в адресной строке <strong>{edge ? 'edge://extensions' : 'chrome://extensions'}</strong> и включите режим разработчика.</li>
