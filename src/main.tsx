@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { ArrowRight, CircleHelp, Dices, Headphones, Link2, MessageCircle, Plus, Radio, RefreshCw, UserRound, UsersRound, X } from 'lucide-react'
 import '@fontsource-variable/manrope'
 import { useSession } from './connection'
+import { home } from './routes'
 import { Brand, Dialog } from './common'
 import { WatchRoom } from './WatchRoom'
 import { Install } from './Screen'
@@ -68,7 +69,7 @@ function App() {
           {pending ? <><RefreshCw className="spin" />Подключаемся…</> : linkId ? <>Войти в комнату<ArrowRight /></> : <><Plus />Создать комнату</>}
         </button>
         {(missing || error) && <div className="error" role="alert">{missing ? 'Введите ник или нажмите на кубики.' : error}</div>}
-        {linkId && <a className="back-home" href="/">{error ? 'Создать свою комнату' : <><X />Отменить</>}</a>}
+        {linkId && <a className="back-home" href={home}>{error ? 'Создать свою комнату' : <><X />Отменить</>}</a>}
       </form>
     </main>
     <footer className="benefits">

@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 
 export function Brand() {
-  return <span className="brand"><img src="/play.svg" alt="" />Сеанс</span>
+  return <span className="brand"><img src={import.meta.env.BASE_URL + 'play.svg'} alt="" />Сеанс</span>
 }
 
 export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {

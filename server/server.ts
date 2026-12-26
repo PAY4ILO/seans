@@ -72,13 +72,17 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
   app.use(express.static(dist))
   app.get(/^[^.]*$/, (_req, res) => res.sendFile('index.html', { root: dist }))
   const httpServer = createServer(app)
+  const pagesOrigin = process.env.PAGES_URL ? new URL(process.env.PAGES_URL).origin : undefined
+  const publicSite = process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL
+  const publicOrigin = publicSite ? new URL(publicSite).origin : undefined
   const io = new Server<ClientEvents, ServerEvents>(httpServer, {
+    cors: { origin: [pagesOrigin, publicOrigin].filter((s): s is string => !!s) },
     maxHttpBufferSize: 96 * 1024,
     serveClient: false,
     allowRequest: (req, done) => {
       try {
         const { origin, host } = req.headers
-        done(null, !origin || new URL(origin).host === host)
+        done(null, !origin || origin === pagesOrigin || origin === publicOrigin || new URL(origin).host === host)
       } catch {
         done(null, false)
       }

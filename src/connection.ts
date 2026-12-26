@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { io } from 'socket.io-client'
 import type { Connection, Result, Session } from '../shared/protocol'
+import { home, server, invitation as invite, roomPath } from './routes'
 
-export const socket: Connection = io({ autoConnect: false, timeout: 8500 })
+export const socket: Connection = io(server, { autoConnect: false, timeout: 65000 })
 const unavailable = 'Нет связи с сервером. Попробуйте ещё раз.'
 export async function request<T>(promise: Promise<Result<T>>): Promise<T> {
   try {
@@ -14,7 +15,6 @@ export async function request<T>(promise: Promise<Result<T>>): Promise<T> {
   }
 }
 
-const invite = location.pathname.match(/^\/room\/([^/]+)\/?$/)?.[1]
 type Ticket = { roomId: string; name: string; token: string }
 function readTicket(): Ticket | null {
   try {
@@ -58,7 +58,20 @@ export function useSession() {
     setError('')
     setPending(true)
     try {
-      if (!socket.connected) socket.connect()
+      // Wait for the first transport, including a possible free-host cold start.
+      // Never buffer an expired "create room" on an offline socket.
+      if (!socket.connected) await new Promise<void>((resolve, reject) => {
+        function connected() {
+          clearTimeout(timer)
+          resolve()
+        }
+        const timer = window.setTimeout(() => {
+          socket.off('connect', connected)
+          reject(new Error(unavailable))
+        }, 70000)
+        socket.once('connect', connected)
+        socket.connect()
+      })
       const sent = performance.now()
       const data = await request<Session>(roomId
         ? socket.timeout(10000).emitWithAck('join', { name, roomId, token })
@@ -67,7 +80,8 @@ export function useSession() {
       sample(sent, data.now)
       ticket.current = { name, roomId: data.room.id, token: data.token }
       remember(ticket.current)
-      if (location.pathname !== '/room/' + data.room.id) history.pushState(null, '', '/room/' + data.room.id)
+      const path = roomPath(data.room.id)
+      if (location.pathname + location.search !== path) history.pushState(null, '', path)
       setLinkId(data.room.id)
       setSession(data)
       setConnected(true)
@@ -130,7 +144,7 @@ export function useSession() {
     ticket.current = null
     if (socket.connected) await socket.timeout(1500).emitWithAck('leave').catch(() => null)
     socket.disconnect()
-    location.replace('/')
+    location.replace(home)
   }
 
   return { session, connected, pending, error, linkId, leave, enter: (name: string) => enter(name, linkId) }

@@ -29,6 +29,8 @@ npm start
 
 Для другого хостинга задайте HOST=0.0.0.0, PORT и PUBLIC_ORIGIN (пример https://watch.example.org). Проксируйте HTTP и WebSocket с сохранением Host. PUBLIC_ORIGIN или RENDER_EXTERNAL_URL используется для привязки ZIP к сайту. Одна копия сервера, хранение в памяти. ROOM_TTL_MS по умолчанию 1800000, HOST_GRACE_MS — 15000. В чате 100 последних сообщений, лимит 5 за 5 секунд.
 
+Для [GitHub Pages](https://pay4ilo.github.io/seans/) укажите адрес веб-сервиса без завершающего слеша в переменной Actions `ROOM_SERVER`. На сервере задайте `PAGES_URL=https://pay4ilo.github.io/seans/`. Запустите Deploy GitHub Pages через Actions. Обе страницы используют один сервер комнат. На Pages приглашения имеют вид `/seans/?room=ID`, на сервере — `/room/ID`. Участникам нужно открыть приглашение с тем же ID, аккаунты GitHub и Render не нужны. При смене домена скачайте расширение заново.
+
 ICE_SERVERS задаётся как массив JSON, пример для настройки своего STUN/TURN
 
 ```json
@@ -38,5 +40,7 @@ ICE_SERVERS задаётся как массив JSON, пример для на�
 Значения получают участники, используйте временные данные. Без TURN соединения через некоторые сети не установятся. Голос и показ требуют HTTPS или localhost.
 
 ## Проверки
+
+При заданных переменных окружения `ROOM_SERVER` и `PAGES_URL` команда `node tests/origins.test.mjs` проверяет совместный просмотр между двумя сайтами.
 
 `npm test` проверяет сервер. После сборки выполните `npm run test:e2e` (в Windows Edge, на других ОС предварительно `npx playwright install chromium`). Для проверки расширения запустите сервер на порту 3000 и выполните `npx playwright install chromium`, затем `node tests/extension.test.mjs`. Используются временные профили и синтетические ролики.

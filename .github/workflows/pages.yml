@@ -16,7 +16,12 @@ concurrency:
 
 jobs:
   build:
+    if: vars.ROOM_SERVER != ''
     runs-on: ubuntu-latest
+    env:
+      VITE_ROOM_SERVER: ${{ vars.ROOM_SERVER }}
+      PUBLIC_ORIGIN: ${{ vars.ROOM_SERVER }}
+      PAGES_URL: https://pay4ilo.github.io/seans/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,12 +31,11 @@ jobs:
       - uses: actions/configure-pages@v5
         id: pages
       - run: npm ci
+      - run: npm test
       - run: npm run build -- --base=${{ steps.pages.outputs.base_path }}/
       - run: cp dist/index.html dist/404.html
       - name: Упаковать расширение в ZIP
-        run: |
-          cd extension
-          zip -r ../dist/seans-extension.zip .
+        run: node --import tsx --input-type=module -e "import {extensionZip} from './server/download.ts'; import {writeFileSync} from 'node:fs'; writeFileSync('dist/seans-extension.zip',extensionZip())"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

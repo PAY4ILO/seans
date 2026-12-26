@@ -3,6 +3,7 @@ import { Check, Link2, LogOut } from 'lucide-react'
 import type { Session } from '../shared/protocol'
 import { Brand, Dialog } from './common'
 import { socket } from './connection'
+import { roomPath } from './routes'
 import { Player } from './Player'
 import { Chat, Participants, VoicePanel } from './Community'
 import { useVoice } from './useVoice'
@@ -44,7 +45,7 @@ export function WatchRoom({ session, connected, leave }: Props) {
   }, [])
 
   async function invite() {
-    const url = location.origin + '/room/' + room.id
+    const url = location.origin + roomPath(room.id)
     try {
       await navigator.clipboard.writeText(url)
     } catch {
