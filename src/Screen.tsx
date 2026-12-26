@@ -1,0 +1,128 @@
+import { useEffect, useRef, useState } from 'react'
+import { Pause, Play, Square, Download, Maximize, Volume2, VolumeX } from 'lucide-react'
+import type { Room, ServerEvents } from '../shared/protocol'
+import type { TabShare } from './useTabShare'
+import { Dialog, type Notice } from './common'
+import { socket, request } from './connection'
+
+export function Install({close}:{close:()=>void}) {
+  const edge = navigator.userAgent.includes('Edg/')
+  return <Dialog title="Установить расширение" close={close}>
+    <p>Только для ведущего. Расширение позволяет ставить на паузу видео на исходном сайте. Сам показ работает и без него.</p>
+    <a className="primary full zip" href="/seans-extension.zip" download><Download/>Скачать ZIP</a>
+    <ol className="guide">
+      <li>Распакуйте архив в отдельную папку.</li>
+      <li>Откройте в адресной строке <strong>{edge ? 'edge://extensions' : 'chrome://extensions'}</strong> и включите режим разработчика.</li>
+      <li>Нажмите «Загрузить распакованное расширение» и выберите папку с manifest.json.</li>
+      <li>Обновите комнату. На вкладке с фильмом запустите видео, откройте расширение и нажмите «Подключить видео». Покажите эту вкладку со звуком.</li>
+    </ol>
+    <p>Подходит для доступных HTML5-плееров. Защищённое видео и плееры внутри сторонних фреймов могут не работать.</p>
+  </Dialog>
+}
+
+function bridge(handle:string,action:string):Promise<boolean>{
+  return new Promise((resolve,reject)=>{
+    const id=crypto.randomUUID()
+    const timer=setTimeout(()=>finish('Расширение не отвечает.'),2600)
+    function finish(error?:string,playing=false){
+      clearTimeout(timer)
+      window.removeEventListener('message',onMessage)
+      if(error) reject(new Error(error))
+      else resolve(playing)
+    }
+    function onMessage(e:MessageEvent){
+      if(e.source!==window || e.origin!==location.origin || e.data?.type!=='seans:result' || e.data.id!==id)return
+      finish(e.data.ok?undefined:e.data.error||'Плеер не подключён',e.data.playing===true)
+    }
+    window.addEventListener('message',onMessage)
+    window.postMessage({type:'seans:command',handle,action,id},location.origin)
+  })
+}
+
+type Track=MediaStreamTrack & { getCaptureHandle?:()=>{handle:string}|null }
+function useRemote(track:Track|undefined,mediaId:string){
+  useEffect(()=>{
+    if(!track)return
+    let disposed=false, last='',revision=0
+    const handle=()=>track.readyState==='live'?track.getCaptureHandle?.()?.handle:''
+    function report(enabled:boolean,playing:boolean){
+      const key=String(enabled)+playing
+      if(disposed||last===key||!socket.connected)return
+      last=key
+      socket.timeout(5000).emit('share:state',{mediaId,enabled,playing},err=>{if(err)last=''})
+    }
+    async function poll(){
+      const code=handle(), n=++revision
+      if(!code?.startsWith('seans-'))return report(false,false)
+      try{
+        const playing=await bridge(code,'state')
+        if(n===revision&&code===handle())report(true,playing)
+      }catch{if(n===revision)report(false,false)}
+    }
+    const command:ServerEvents['share:command']=async(input,ack)=>{
+      const code=handle()
+      if(!code||input.mediaId!==mediaId||!['play','pause'].includes(input.action))return ack({ok:false,error:'Плеер недоступен.'})
+      revision++
+      try{
+        const playing=await bridge(code,input.action)
+        if(disposed||handle()!==code)throw Error('Показ завершён.')
+        revision++
+        last=String(true)+playing
+        ack({ok:true,data:{playing}})
+      }catch(e){ack({ok:false,error:(e as Error).message})}
+    }
+    socket.on('share:command',command)
+    track.addEventListener('capturehandlechange',poll)
+    const timer=setInterval(poll,1300)
+    void poll()
+    return ()=>{disposed=true;clearInterval(timer);socket.off('share:command',command);track.removeEventListener('capturehandlechange',poll)}
+  },[track,mediaId])
+}
+
+export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:boolean;share:TabShare;allowed:boolean;notify:Notice;install:()=>void}){
+  const media=room.player.media!
+  const video=useRef<HTMLVideoElement>(null)
+  const [blocked,setBlocked]=useState(false)
+  const [muted,setMuted]=useState(false)
+  const [full,setFull]=useState(false)
+  const [busy,setBusy]=useState(false)
+  const {stream,error}=share
+  useRemote(host?stream?.getVideoTracks()[0]:undefined,media.id)
+  const linked=media.kind==='screen'&&media.remote
+  const playing=room.player.playing
+  const start=()=>video.current?.play().then(()=>setBlocked(false)).catch(()=>setBlocked(true))
+  useEffect(()=>{
+    const el=video.current!
+    el.srcObject=stream
+    if(stream)void start()
+    return ()=>{el.srcObject=null}
+  },[stream])
+  function ready(value:boolean){
+    if(!host&&socket.connected)socket.timeout(4000).emit('share:ready',{mediaId:media.id,ready:value},()=>{})
+  }
+  useEffect(()=>{if(!stream)ready(false)},[stream])
+  async function toggle(){
+    setBusy(true)
+    try{await request(socket.timeout(5500).emitWithAck('control',{mediaId:media.id,action:playing?'pause':'play'}))}
+    catch(e){notify((e as Error).message)}
+    finally{setBusy(false)}
+  }
+  return <>
+    <div className={'stage live'+(full?' fullscreen':'')} onKeyDown={e=>{if(e.key==='Escape')setFull(false)}}>
+      <video playsInline muted={host||muted} ref={video} onPlaying={()=>ready(true)} />
+      {error?<div className="stage-overlay"><p>{error}</p><button className="secondary" data-testid="share-retry" onClick={share.retry}>Подключиться снова</button></div>
+        :blocked?<div className="stage-overlay"><button data-testid="start-viewing" className="primary" onClick={start}>Начать просмотр</button></div>
+        :!stream?<div className="stage-overlay">{share.status}</div>:null}
+      <div className="live-tools">
+        {linked&&<button className="icon" data-testid="tab-toggle" disabled={!allowed||busy} title={playing?'Пауза':'Воспроизвести'} onClick={toggle}>{playing?<Pause/>:<Play/>}</button>}
+        {!host&&<><button className="icon" title="Звук вкладки" onClick={()=>setMuted(!muted)}>{muted?<VolumeX/>:<Volume2/>}</button>
+        <input type="range" min="0" max="1" defaultValue="1" step=".01" className="volume" aria-label="Громкость" onChange={e=>{video.current!.volume=Number(e.target.value);setMuted(false);e.target.style.setProperty('--progress',Number(e.target.value)*100+'%')}}/></>}
+        <button className="icon" title={full?'Свернуть':'Во весь экран'} onClick={()=>setFull(!full)}><Maximize/></button>
+      </div>
+    </div>
+    <div className="media-bar"><div className="soft" data-testid="share-status">{share.status}{linked?' · '+(playing?'Идёт видео':'Пауза'):''}</div>
+      {host&&<button className="danger" data-testid="share-stop" onClick={share.stop}><Square size={16}/>Завершить показ</button>}</div>
+    {host&&!share.hasAudio&&<div className="warning" data-testid="share-no-audio">Для передачи звука выберите вкладку заново и включите звук вкладки.</div>}
+    {host&&!linked&&<div className="soft">Для общей паузы подключите видео через значок расширения на вкладке с фильмом. <button className="positive" onClick={install}>Установить расширение</button></div>}
+  </>
+}

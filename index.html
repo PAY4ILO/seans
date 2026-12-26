@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#0b101b" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" href="/play.svg" type="image/svg+xml" />
+    <link rel="preload" href="/evening.png" as="image" />
+    <title>Сеанс — совместный просмотр</title>
+    <script>
+      if (location.protocol === 'file:') {
+        const url = 'http://127.0.0.1:3000/'
+        const check = new Image()
+        check.onload = () => location.replace(url)
+        check.src = url + 'play.svg'
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"><div style="font:18px system-ui;color:#fff;background:#0b0e17;min-height:100vh;display:grid;place-content:center;padding:20px">
+      <h1>Сеанс</h1><p>Чтобы запустить сервер, откройте «Запустить Сеанс.cmd» в папке проекта.</p>
+      <a style="color:#65f1d1" href="http://127.0.0.1:3000/">Открыть локальную комнату</a></div></div>
+    <script>if(location.protocol !== 'file:') document.querySelector('#root').textContent = ''</script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

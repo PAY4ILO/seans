@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <title>Сеанс · Управление вкладкой</title>
+    <link rel="stylesheet" href="popup.css">
+    <script defer src="trust.js"></script>
+    <script defer src="player.js"></script>
+    <script defer src="popup.js"></script>
+  </head>
+  <body>
+    <header>
+      <svg width="30" height="28" viewBox="0 0 34 30" aria-hidden="true">
+        <path d="M17 3 31 15 17 27" fill="none" stroke="#29b9ae" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M5 4 22 15 5 26Z" fill="none" stroke="#65f1d1" stroke-width="5" stroke-linejoin="round"/>
+      </svg>
+      Сеанс
+    </header>
+    <h1>Управление видео</h1>
+    <p>Покажите эту вкладку в комнате, затем подключите видео. Ведущий и зрители с разрешением смогут ставить его на паузу и продолжать просмотр.</p>
+    <div role="status" id="status">Вкладка не подключена</div>
+    <button id="bind" data-testid="bind">Подключить видео</button>
+    <button id="disconnect" data-testid="disconnect" hidden>Отключить управление</button>
+  </body>
+</html>
