@@ -162,6 +162,19 @@ test('Трансляция вкладки со звуком, поздний зр
     await receiving(guest, true)
     await joinViewer(late, 'Саша', host.url())
     await receiving(late, true)
+    // Only the first guest switches. The other viewer stays on the direct stream.
+    await guest.getByTestId('via-server').click()
+    await expect.poll(async () => {
+      const start = guest.getByTestId('start-viewing')
+      if (await start.isVisible()) await start.click()
+      return guest.locator('video').evaluate((v: HTMLVideoElement) =>
+        v.src.startsWith('blob:') && v.currentTime > 0.3 && !v.paused)
+    }, { timeout: 15_000 }).toBe(true)
+    await expect(host.getByTestId('share-status')).toContainText('Через сервер: 1')
+    await receiving(late, true)
+    await guest.getByRole('button', { name: 'Попробовать напрямую' }).click()
+    await receiving(guest, true)
+    await expect(host.getByTestId('share-status')).not.toContainText('Через сервер')
     await host.getByTestId('share-stop').click()
     await expect.poll(() => host.evaluate(() =>
       (window as unknown as Instrumented).capture.tracks.map(t => t.readyState),
@@ -209,3 +222,64 @@ test('Отказ в разрешении, работа чата и трансл�
     await expect(guest.getByTestId('share-status')).toBeHidden()
   } finally { await guest.close() }
 })
+
+for (const [mode, reason] of [
+  ['sound', 'нет WebRTC у зрителя, вкладка со звуком'],
+  ['silent', 'ICE не устанавливает связь, вкладка без звука'],
+] as const) {
+  test('Автоматический показ через сервер · ' + reason, async ({ page: host, browser }) => {
+    await syntheticTab(host, mode)
+    const guest = await browser.newPage()
+    try {
+      await guest.addInitScript(mode => {
+        if (mode === 'sound') {
+          Object.defineProperty(window, 'RTCPeerConnection', { value: undefined })
+          return
+        }
+        // Keep real SDP negotiation but allow only TURN candidates with no TURN server.
+        const Original = window.RTCPeerConnection
+        window.RTCPeerConnection = class extends Original {
+          constructor(config?: RTCConfiguration) {
+            super({ ...config, iceTransportPolicy: 'relay', iceServers: [] })
+            Object.assign(window, { peer: this })
+          }
+        }
+      }, mode)
+      await enter(host, 'Катя')
+      await enter(guest, 'Дима', host.url())
+      await host.getByTestId('share-tab').click()
+      await expect(host.getByTestId('share-stop')).toBeVisible()
+
+      // The recorder, Socket.IO transport, MediaSource and decoders are real.
+      // An incoming WebRTC track, a poster or a frozen frame cannot pass.
+      await expect.poll(async () => {
+        const start = guest.getByTestId('start-viewing')
+        if (await start.isVisible()) await start.click()
+        return guest.evaluate(() => {
+          const v = document.querySelector('video')
+          if (!v?.src.startsWith('blob:') || v.srcObject !== null || v.paused || !v.videoWidth) return null
+          const bytes = (v as HTMLVideoElement & { webkitAudioDecodedByteCount: number }).webkitAudioDecodedByteCount
+          return bytes > 0
+        })
+      }, { timeout: 20_000 }).toBe(mode === 'sound')
+      const current = () => guest.locator('video').evaluate((v: HTMLVideoElement) => v.currentTime)
+      const first = await current()
+      await expect.poll(current).toBeGreaterThan(first + 0.6)
+      if (mode === 'silent') {
+        await expect.poll(() => guest.evaluate(() =>
+          (window as unknown as Instrumented).peer?.connectionState,
+        )).toBe('closed')
+      }
+
+      await guest.getByTestId('chat-input').fill('Вижу вкладку')
+      await guest.getByTestId('chat-input').press('Enter')
+      await expect(host.getByText('Вижу вкладку', { exact: true })).toBeVisible()
+      await host.getByTestId('share-stop').click()
+      await expect(guest.getByTestId('share-status')).toBeHidden()
+      await expect(guest.locator('video[src^="blob:"]')).toHaveCount(0)
+      await expect.poll(() => host.evaluate(() =>
+        (window as unknown as Instrumented).capture.tracks.every(t => t.readyState === 'ended'),
+      )).toBe(true)
+    } finally { await guest.close() }
+  })
+}

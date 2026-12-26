@@ -83,24 +83,56 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
   const media=room.player.media!
   const video=useRef<HTMLVideoElement>(null)
   const [blocked,setBlocked]=useState(false)
+  const [started,setStarted]=useState(false)
   const [muted,setMuted]=useState(false)
   const [full,setFull]=useState(false)
   const [busy,setBusy]=useState(false)
-  const {stream,error}=share
+  const {stream,error,relayURL}=share
   useRemote(host?stream?.getVideoTracks()[0]:undefined,media.id)
   const linked=media.kind==='screen'&&media.remote
   const playing=room.player.playing
   const start=()=>video.current?.play().then(()=>setBlocked(false)).catch(()=>setBlocked(true))
   useEffect(()=>{
     const el=video.current!
-    el.srcObject=stream
-    if(stream)void start()
-    return ()=>{el.srcObject=null}
-  },[stream])
+    let active=true
+    setBlocked(false)
+    setStarted(false)
+    if(relayURL)el.src=relayURL
+    else el.srcObject=stream
+    if(stream||relayURL)void el.play().catch(e=>{
+      if(!active)return
+      if(relayURL && e.name!=='NotAllowedError')share.relayError()
+      else setBlocked(true)
+    })
+    const timer=window.setTimeout(()=>{
+      if(host||el.videoWidth)return
+      if(relayURL)share.relayError()
+      else if(stream)share.useRelay()
+    },12000)
+    return ()=>{
+      active=false
+      clearTimeout(timer)
+      el.srcObject=null
+      if(relayURL){el.removeAttribute('src');el.load()}
+    }
+  },[stream,relayURL])
+  // Keep the live window close to the latest frames after a background tab,
+  // network hiccup or an autoplay prompt left open for several seconds.
+  useEffect(()=>{
+    if(!relayURL)return
+    const el=video.current!
+    const timer=window.setInterval(()=>{
+      if(!el.paused&&el.buffered.length){
+        const end=el.buffered.end(el.buffered.length-1)
+        if(end-el.currentTime>4)el.currentTime=Math.max(0,end-1.2)
+      }
+    },1200)
+    return ()=>clearInterval(timer)
+  },[relayURL])
   function ready(value:boolean){
     if(!host&&socket.connected)socket.timeout(4000).emit('share:ready',{mediaId:media.id,ready:value},()=>{})
   }
-  useEffect(()=>{if(!stream)ready(false)},[stream])
+  useEffect(()=>{if(!stream&&!relayURL)ready(false)},[stream,relayURL])
   async function toggle(){
     setBusy(true)
     try{await request(socket.timeout(5500).emitWithAck('control',{mediaId:media.id,action:playing?'pause':'play'}))}
@@ -109,10 +141,11 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
   }
   return <>
     <div className={'stage live'+(full?' fullscreen':'')} onKeyDown={e=>{if(e.key==='Escape')setFull(false)}}>
-      <video playsInline muted={host||muted} ref={video} onPlaying={()=>ready(true)} />
+      <video playsInline muted={host||muted} ref={video} onPlaying={()=>{setStarted(true);ready(true)}}
+        onError={()=>{if(relayURL)share.relayError()}} />
       {error?<div className="stage-overlay"><p>{error}</p><button className="secondary" data-testid="share-retry" onClick={share.retry}>Подключиться снова</button></div>
         :blocked?<div className="stage-overlay"><button data-testid="start-viewing" className="primary" onClick={start}>Начать просмотр</button></div>
-        :!stream?<div className="stage-overlay">{share.status}</div>:null}
+        :!started&&!host?<div className="stage-overlay">{share.viaServer?'Подключаем видео через сервер…':'Подключаемся к трансляции…'}</div>:null}
       <div className="live-tools">
         {linked&&<button className="icon" data-testid="tab-toggle" disabled={!allowed||busy} title={playing?'Пауза':'Воспроизвести'} onClick={toggle}>{playing?<Pause/>:<Play/>}</button>}
         {!host&&<><button className="icon" title="Звук вкладки" onClick={()=>setMuted(!muted)}>{muted?<VolumeX/>:<Volume2/>}</button>
@@ -121,7 +154,10 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
       </div>
     </div>
     <div className="media-bar"><div className="soft" data-testid="share-status">{share.status}{linked?' · '+(playing?'Идёт видео':'Пауза'):''}</div>
+      {!host&&!share.viaServer&&<button className="positive" data-testid="via-server" onClick={share.useRelay}>Смотреть через сервер</button>}
+      {!host&&relayURL&&<button className="positive" onClick={share.retry}>Попробовать напрямую</button>}
       {host&&<button className="danger" data-testid="share-stop" onClick={share.stop}><Square size={16}/>Завершить показ</button>}</div>
+    {host&&<div className="soft">Если прямое соединение недоступно, показ идёт через сервер без записи.</div>}
     {host&&!share.hasAudio&&<div className="warning" data-testid="share-no-audio">Для передачи звука выберите вкладку заново и включите звук вкладки.</div>}
     {host&&!linked&&<div className="soft">Для общей паузы подключите видео через значок расширения на вкладке с фильмом. <button className="positive" onClick={install}>Установить расширение</button></div>}
   </>

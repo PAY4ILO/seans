@@ -20,6 +20,7 @@ export type Result<T = void> = { ok: true; data: T } | { ok: false; error: strin
 export type Ack<T = void> = (result: Result<T>) => void
 export type Signal = { description: RTCSessionDescriptionInit } | { candidate: RTCIceCandidateInit }
 export type Watch = { mediaId: string; attempt: string }
+export type RelayPart = Watch & { data: ArrayBuffer; mime?: string; error?: boolean }
 export type Action = { mediaId: string } & ({ action: 'play' | 'pause' } | { action: 'seek'; position: number })
 
 export interface ClientEvents {
@@ -35,6 +36,9 @@ export interface ClientEvents {
   'share:state': (input: {mediaId: string; enabled: boolean; playing: boolean}, ack: Ack) => void
   chat: (input: {text: string}, ack: Ack) => void
   'share:watch': (input: Watch, ack: Ack) => void
+  'share:relay': (input: Watch, ack: Ack) => void
+  'share:cancel': (input: Watch) => void
+  'share:part': (input: RelayPart & {to: string}) => void
   'share:signal': (input: Watch & {to: string; data: Signal}) => void
   'share:stop': (input: {mediaId: string}, ack: Ack) => void
   'share:ready': (input: {mediaId: string; ready: boolean}, ack: Ack) => void
@@ -47,6 +51,9 @@ export interface ClientEvents {
 export interface ServerEvents {
   'share:command': (input: {mediaId: string; action: 'play' | 'pause'}, ack: Ack<{playing: boolean}>) => void
   'share:watch': (input: Watch & {from: string}) => void
+  'share:relay': (input: Watch & {from: string}) => void
+  'share:cancel': (input: Watch & {from: string}) => void
+  'share:part': (input: RelayPart) => void
   'share:signal': (input: Watch & {from: string; data: Signal}) => void
   room: (room: Room) => void
   message: (message: Message) => void

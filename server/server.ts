@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { Server, type Socket } from 'socket.io'
 import type {
-  Ack, ClientEvents, Member, Message, Player, Room, ServerEvents, Session,
+  Ack, ClientEvents, Member, Message, Player, Room, ServerEvents, Session, Watch,
 } from '../shared/protocol.ts'
 import { parseSource, updatePlayer, validDuration } from './media.ts'
 import { readIceServers, readSignal } from './voice.ts'
@@ -16,7 +16,8 @@ type Seat = {
   socket?: Peer
   lastSeen: number
   sent: number[]
-  attempt?: string
+  watch?: { attempt: string; relay: boolean; started: boolean }
+  relayBudget?: { at: number; available: number; queued: number }
   toggles?: number[]
 }
 type Timer = ReturnType<typeof setTimeout>
@@ -51,6 +52,21 @@ function accept(ack: Ack) {
 function delay(raw: string | undefined, fallback: number) {
   const ms = Number(raw)
   return Number.isInteger(ms) && ms > 0 && ms <= 2_147_483_647 ? ms : fallback
+}
+
+// Per viewer: allow bursts of keyframes but bound both bandwidth and the
+// pending Engine.IO queue. Dropping individual fragments would corrupt WebM.
+const relayBurst = 1024 * 1024
+function allowPart(seat: Seat, size: number) {
+  const now = performance.now()
+  const budget = seat.relayBudget ??= { at: now, available: relayBurst, queued: 0 }
+  budget.available = Math.min(relayBurst, budget.available + (now - budget.at) * 256 * 1024 / 1000)
+  budget.at = now
+  const cost = Math.max(2048, size)
+  if (budget.available < cost || budget.queued + cost > relayBurst) return false
+  budget.available -= cost
+  budget.queued += cost
+  return true
 }
 
 export function createWatchServer(options: { ttl?: number; grace?: number; iceServers?: RTCIceServer[] } = {}) {
@@ -90,11 +106,20 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
   })
   const publish = (room: State) => io.to(room.id).emit('room', snapshot(room))
 
+  function unsubscribe(room: State, seat: Seat) {
+    const media = room.player.media
+    if (seat.watch?.relay && media?.kind === 'screen') {
+      const host = online(room).find(s => s.member.id === room.hostId)?.socket
+      host?.emit('share:cancel', { from: seat.member.id, mediaId: media.id, attempt: seat.watch.attempt })
+    }
+    seat.watch = undefined
+  }
+
   function endStream(room: State) {
     if (room.player.media?.kind !== 'screen') return
     room.player = { media: null, playing: false, position: 0, updatedAt: Date.now() }
     for (const seat of online(room)) {
-      seat.attempt = undefined
+      seat.watch = undefined
       seat.member.ready = false
     }
   }
@@ -134,6 +159,9 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
 
   io.on('connection', socket => {
     let current: { room: State; token: string; seat: Seat } | undefined
+    socket.conn.on('drain', () => {
+      if (current?.seat.socket === socket && current.seat.relayBudget) current.seat.relayBudget.queued = 0
+    })
 
     function authorized(ack: unknown, hostOnly = false) {
       if (typeof ack !== 'function') return
@@ -189,7 +217,8 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
       // Replace an old transport atomically, including a refresh before ping timeout.
       const old = seat.socket
       if (seat.member.id === room.hostId) endStream(room)
-      seat.attempt = undefined
+      unsubscribe(room, seat)
+      if (seat.relayBudget) seat.relayBudget.queued = 0
       seat.socket = socket
       seat.member = { ...seat.member, ready: false, duration: null, voiceId: null, muted: true }
       current = { room, token, seat }
@@ -214,6 +243,7 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
       const { room, token, seat } = current
       current = undefined
       socket.leave(room.id)
+      unsubscribe(room, seat)
       seat.socket = undefined
       seat.lastSeen = Date.now()
       if (explicit) room.seats.delete(token)
@@ -256,7 +286,7 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
       clearTimeout(room.finish)
       room.player = { media, playing: false, position: 0, updatedAt: Date.now() }
       for (const seat of online(room)) {
-        seat.attempt = undefined
+        seat.watch = undefined
         seat.member.ready = media.kind === 'screen' && seat.member.id === room.hostId
         seat.member.duration = null
       }
@@ -397,7 +427,7 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
       }
       accept(ack)
     })
-    socket.on('share:watch', (input, ack) => {
+    function subscribe(event: 'share:watch' | 'share:relay', input: Watch, ack: Ack) {
       const ctx = authorized(ack)
       if (!ctx) return
       const { room, seat } = ctx
@@ -405,9 +435,48 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
       const host = online(room).find(s => s.member.id === room.hostId)?.socket
       if (media?.kind !== 'screen' || input?.mediaId !== media.id || !host || host === socket ||
           typeof input.attempt !== 'string' || !/^[\w-]{1,64}$/.test(input.attempt)) return reject(ack, 'Показ недоступен.')
-      seat.attempt = input.attempt
-      host.emit('share:watch', { from: seat.member.id, mediaId: media.id, attempt: seat.attempt })
+      const relay = event === 'share:relay'
+      if (relay && online(room).filter(s => s !== seat && s.watch?.relay).length >= 6) {
+        return reject(ack, 'Через сервер уже смотрят 6 зрителей.')
+      }
+      seat.watch = { attempt: input.attempt, relay, started: false }
+      host.emit(event, { from: seat.member.id, mediaId: media.id, attempt: input.attempt })
       accept(ack)
+    }
+    socket.on('share:watch', (input, ack) => subscribe('share:watch', input, ack))
+    socket.on('share:relay', (input, ack) => subscribe('share:relay', input, ack))
+    socket.on('share:cancel', input => {
+      if (!current || current.seat.socket !== socket) return
+      const { room, seat } = current
+      const media = room.player.media
+      if (media?.kind === 'screen' && media.id === input?.mediaId &&
+          seat.watch?.relay && seat.watch.attempt === input.attempt) unsubscribe(room, seat)
+    })
+    socket.on('share:part', input => {
+      if (!current || current.seat.socket !== socket || current.seat.member.id !== current.room.hostId) return
+      const { room } = current
+      const media = room.player.media
+      if (media?.kind !== 'screen' || input?.mediaId !== media.id) return
+      const target = online(room).find(s => s.member.id === input.to)
+      if (!target?.socket || !target.watch?.relay || target.watch.attempt !== input.attempt) return
+      const { mediaId, attempt, data, mime, error } = input
+      // Socket.IO decodes the browser's ArrayBuffer as a Buffer in Node.
+      if (!Buffer.isBuffer(input.data) || data.byteLength > 48 * 1024) return
+      if (error !== undefined && typeof error !== 'boolean') return
+      if (error) {
+        if (data.byteLength || mime !== undefined) return
+      } else {
+        if (!data.byteLength) return
+        if (target.watch.started ? mime !== undefined :
+          mime !== 'video/webm;codecs=vp8,opus' && mime !== 'video/webm;codecs=vp8') return
+      }
+      if (error || !allowPart(target, data.byteLength)) {
+        unsubscribe(room, target)
+        target.socket.emit('share:part', { mediaId, attempt, error: true, data: new ArrayBuffer(0) })
+        return
+      }
+      target.watch.started = true
+      target.socket.emit('share:part', { mediaId, attempt, data, mime })
     })
     socket.on('share:signal', input => {
       if (!current || current.seat.socket !== socket) return
@@ -417,7 +486,8 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
       const target = online(room).find(s => s.member.id === input.to)
       if (!target || target === seat) return
       const sending = seat.member.id === room.hostId
-      if ((!sending && target.member.id !== room.hostId) || (sending ? target : seat).attempt !== input.attempt) return
+      const watch = (sending ? target : seat).watch
+      if ((!sending && target.member.id !== room.hostId) || watch?.relay || watch?.attempt !== input.attempt) return
       const data = readSignal(input.data)
       if (!data || ('description' in data && data.description.type !== (sending ? 'offer' : 'answer'))) return
       target.socket?.emit('share:signal', { from: seat.member.id, mediaId: media.id, attempt: input.attempt, data })

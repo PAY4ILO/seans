@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import type { Room, ServerEvents, Signal, Watch } from '../shared/protocol'
 import type { Notice } from './common'
 import { socket } from './connection'
+import { RelayVideo, relayTab } from './screenRelay'
 
 type State = {
   stream: MediaStream | null
+  relayURL?: string
+  viaServer?: boolean
   status: string
   error: string
   pending: boolean
@@ -44,6 +47,10 @@ function endShare(mediaId: string) {
 // watch request arriving before the host's first React render of the share.
 class TabCast {
   private peers = new Map<string, Peer>()
+  private relays = new Map<string, { attempt: string; stop: () => void }>()
+  private subscription?: Watch
+  private relayVideo?: RelayVideo
+  private relayTimer?: ReturnType<typeof setTimeout>
   private mediaId = ''
   private room: Room
   private capture: MediaStream | null = null
@@ -58,6 +65,9 @@ class TabCast {
     this.room = room
     socket.on('share:watch', this.onWatch)
     socket.on('share:signal', this.onSignal)
+    socket.on('share:relay', this.onRelay)
+    socket.on('share:part', this.onPart)
+    socket.on('share:cancel', this.onCancel)
     socket.on('room', this.sync)
     socket.on('disconnect', this.disconnect)
     socket.on('replaced', this.disconnect)
@@ -69,6 +79,9 @@ class TabCast {
   dispose() {
     socket.off('share:watch', this.onWatch)
     socket.off('share:signal', this.onSignal)
+    socket.off('share:relay', this.onRelay)
+    socket.off('share:part', this.onPart)
+    socket.off('share:cancel', this.onCancel)
     socket.off('room', this.sync)
     socket.off('disconnect', this.disconnect)
     socket.off('replaced', this.disconnect)
@@ -89,6 +102,9 @@ class TabCast {
     this.pending = false
     this.mediaId = ''
     for (const p of this.peers.values()) this.remove(p)
+    this.unsubscribe()
+    for (const relay of this.relays.values()) relay.stop()
+    this.relays.clear()
     release(this.capture)
     release(this.incoming)
     this.capture = this.incoming = null
@@ -109,6 +125,9 @@ class TabCast {
       for (const p of this.peers.values()) {
         if (!room.members.some(m => m.id === p.id)) this.remove(p)
       }
+      for (const id of this.relays.keys()) {
+        if (!room.members.some(m => m.id === id)) this.stopRelay(id)
+      }
     } else if (this.mediaId !== id) {
       this.mediaId = id
       this.retry()
@@ -118,7 +137,7 @@ class TabCast {
   async start() {
     if (this.pending || this.mediaId || !socket.connected || !this.host) return
     if (!window.isSecureContext) return this.notify('Для показа вкладки нужен HTTPS или localhost.')
-    if (!window.RTCPeerConnection || !navigator.mediaDevices?.getDisplayMedia) {
+    if ((!window.RTCPeerConnection && !window.MediaRecorder) || !navigator.mediaDevices?.getDisplayMedia) {
       return this.notify('Показ вкладки недоступен. Откройте комнату в Chrome или Edge на компьютере.')
     }
     const revision = ++this.revision
@@ -164,32 +183,34 @@ class TabCast {
     const stream = this.capture
     if (!stream) return
     const hasAudio = stream.getAudioTracks().some(track => track.readyState === 'live')
-    this.render({ ...idle, stream, hasAudio, status: hasAudio ? 'Показываете вкладку со звуком' : 'Показываете вкладку без звука' })
+    const audio = hasAudio ? 'со звуком' : 'без звука'
+    const viaServer = this.relays.size ? ' · Через сервер: ' + this.relays.size : ''
+    this.render({ ...idle, stream, hasAudio, status: 'Показываете вкладку ' + audio + viaServer })
   }
 
   retry = () => {
     if (this.host || !this.mediaId || !socket.connected) return
+    this.unsubscribe()
     release(this.incoming)
     this.incoming = null
-    if (!window.RTCPeerConnection) {
-      this.render({ ...idle, error: 'Этот браузер не поддерживает просмотр вкладки через WebRTC.' })
-      return
-    }
+    if (!window.RTCPeerConnection) return this.useRelay()
     const watch = { mediaId: this.mediaId, attempt: crypto.getRandomValues(new Uint32Array(4)).join('-') }
     this.render({ ...idle, status: 'Подключаемся к трансляции…' })
     try {
       const p = this.connect(this.room.hostId, watch)
       socket.timeout(7000).emit('share:watch', watch, (err, reply) => {
-        if (err) this.fail(p, 'Ведущий не отвечает.')
+        if (err) this.fail(p)
         else if (!reply.ok) this.fail(p, reply.error)
       })
     } catch {
-      this.render({ ...idle, error: 'Не удалось открыть соединение WebRTC. Проверьте настройки сети.' })
+      this.useRelay()
     }
   }
 
   private onWatch: ServerEvents['share:watch'] = ({ from, mediaId, attempt }) => {
     if (!this.host || !this.capture || mediaId !== this.mediaId || !this.room.members.some(m => m.id === from)) return
+    this.stopRelay(from)
+    if (!window.RTCPeerConnection) return
     try {
       const p = this.connect(from, { mediaId, attempt })
       const source = this.capture
@@ -200,7 +221,7 @@ class TabCast {
         await this.describe(p)
       })
     } catch {
-      this.notify('Не удалось подключить зрителя. Проверьте настройки WebRTC.')
+      // The viewer will request the relay on timeout.
     }
   }
 
@@ -211,13 +232,96 @@ class TabCast {
     p.pc.close()
   }
 
-  private fail(p: Peer, message = 'Нет связи с ведущим. Проверьте соединение и подключитесь снова.') {
+  private fail(p: Peer, message?: string) {
     if (this.peers.get(p.id) !== p) return
     this.remove(p)
-    if (this.host) return this.notify('Зритель не смог подключиться к показу вкладки.')
+    if (this.host) return
     release(this.incoming)
     this.incoming = null
-    this.render({ ...idle, error: message })
+    if (message) this.render({ ...idle, error: message })
+    else this.useRelay()
+  }
+
+  private stopRelay(id: string) {
+    const relay = this.relays.get(id)
+    if (!relay) return
+    relay.stop()
+    this.relays.delete(id)
+    this.publishPreview()
+  }
+
+  private onCancel: ServerEvents['share:cancel'] = ({ from, mediaId, attempt }) => {
+    if (mediaId === this.mediaId && this.relays.get(from)?.attempt === attempt) this.stopRelay(from)
+  }
+
+  private onRelay: ServerEvents['share:relay'] = ({ from, mediaId, attempt }) => {
+    if (!this.host || !this.capture || mediaId !== this.mediaId || !this.room.members.some(m => m.id === from)) return
+    const old = this.peers.get(from)
+    if (old) this.remove(old)
+    this.stopRelay(from)
+    const failed = () => {
+      this.stopRelay(from)
+      if (socket.connected) socket.emit('share:part', { mediaId, attempt, to: from, data: new ArrayBuffer(0), error: true })
+      this.notify('Не удалось передать вкладку через сервер. Проверьте скорость отдачи и попробуйте ещё раз.')
+    }
+    try {
+      const stop = relayTab(this.capture, { mediaId, attempt }, from, failed)
+      this.relays.set(from, { attempt, stop })
+      this.publishPreview()
+    } catch { failed() }
+  }
+
+  private unsubscribe() {
+    if (this.subscription && socket.connected) socket.emit('share:cancel', this.subscription)
+    this.subscription = undefined
+    clearTimeout(this.relayTimer)
+    this.relayVideo?.close()
+    this.relayVideo = undefined
+  }
+
+  relayError = (reason = 'Не удалось получить видео через сервер. Проверьте сеть и повторите подключение.') => {
+    if (!this.subscription) return
+    this.unsubscribe()
+    this.render({ ...idle, error: reason })
+  }
+
+  private expectPart() {
+    clearTimeout(this.relayTimer)
+    this.relayTimer = setTimeout(this.relayError, 15000)
+  }
+
+  useRelay = () => {
+    if (this.host || this.subscription || !socket.connected || !this.mediaId) return
+    for (const p of this.peers.values()) this.remove(p)
+    release(this.incoming)
+    this.incoming = null
+    if (!window.MediaSource) {
+      this.render({ ...idle, error: 'Браузер не поддерживает запасной способ показа. Откройте ссылку в Edge или Chrome.' })
+      return
+    }
+    const watch = { mediaId: this.mediaId, attempt: crypto.getRandomValues(new Uint32Array(4)).join('-') }
+    this.subscription = watch
+    this.render({ ...idle, viaServer: true, status: 'Подключаем видео через сервер…' })
+    this.expectPart()
+    socket.timeout(8000).emit('share:relay', watch, (err, reply) => {
+      if (this.subscription !== watch) return
+      if (err) this.relayError()
+      else if (!reply.ok) this.relayError(reply.error)
+    })
+  }
+
+  private onPart: ServerEvents['share:part'] = ({ mediaId, attempt, data, mime, error }) => {
+    if (!this.subscription || this.subscription.attempt !== attempt || this.mediaId !== mediaId) return
+    if (error) return this.relayError()
+    this.expectPart()
+    if (!this.relayVideo) {
+      if (!mime || !RelayVideo.supports(mime)) {
+        return this.relayError('Этот браузер не поддерживает поток WebM. Откройте комнату в Edge или Chrome.')
+      }
+      this.relayVideo = new RelayVideo(mime, this.relayError)
+      this.render({ ...idle, viaServer: true, relayURL: this.relayVideo.url, hasAudio: mime.includes('opus'), status: 'Показ через сервер' })
+    }
+    this.relayVideo.feed(data)
   }
 
   private connect(id: string, watch: Watch): Peer {
@@ -243,7 +347,7 @@ class TabCast {
     const check = () => {
       clearTimeout(p.timer)
       if (pc.connectionState === 'failed') this.fail(p)
-      else if (pc.connectionState !== 'connected') p.timer = setTimeout(() => this.fail(p), 20000)
+      else if (pc.connectionState !== 'connected') p.timer = setTimeout(() => this.fail(p), this.host ? 15000 : 8000)
     }
     pc.onconnectionstatechange = check
     check()
@@ -299,6 +403,8 @@ export function useTabShare(room: Room, selfId: string, connected: boolean, iceS
     start: async () => { await cast.current?.start() },
     stop: () => cast.current?.stop(),
     retry: () => cast.current?.retry(),
+    useRelay: () => cast.current?.useRelay(),
+    relayError: () => cast.current?.relayError(),
   }
 }
 export type TabShare = ReturnType<typeof useTabShare>

@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { io as connect } from 'socket.io-client'
 import { createWatchServer } from '../server/server.ts'
-import type { Connection, Result, Room, Session } from '../shared/protocol.ts'
+import type { Connection, RelayPart, Result, Room, Session } from '../shared/protocol.ts'
 
 function ok<T>(result: Result<T>): T {
   if (!result.ok) assert.fail(result.error)
@@ -193,6 +193,116 @@ test('Доставка, история, изоляция чата и лимит 
   assert.deepEqual(own, other)
   assert.deepEqual(own, back.messages.map(m => m.text))
   assert.deepEqual(unrelated, [])
+})
+
+test('Резервная трансляция передаёт WebM только подписанному зрителю от ведущего', async t => {
+  const { host, join, client } = await fixture(t)
+  const viewer = await join()
+  const other = await join('Юля')
+  const stranger = await client()
+  const mediaId = ok(await host.emitWithAck('source', { kind: 'screen' })).id
+  const watch = { mediaId, attempt: 'a1' }
+  const mime = 'video/webm;codecs=vp8,opus'
+  const header = { ...watch, to: viewer.selfId, mime, data: Uint8Array.of(26, 69, 223, 163).buffer }
+  const part = { ...watch, to: viewer.selfId, data: Uint8Array.of(24, 83, 128, 103).buffer }
+  const received: RelayPart[] = [], leaks: RelayPart[] = [], requests: unknown[] = [], cancelled: unknown[] = []
+  viewer.socket.on('share:part', p => received.push(p))
+  other.socket.on('share:part', p => leaks.push(p))
+  stranger.on('share:part', p => leaks.push(p))
+  host.on('share:relay', request => requests.push(request))
+  host.on('share:cancel', request => cancelled.push(request))
+  // Ordered acknowledgements on each transport ensure every earlier packet was handled.
+  const flush = async (viewerSocket = viewer.socket) => {
+    await host.emitWithAck('clock')
+    await Promise.all([viewerSocket, other.socket, stranger].map(s => s.emitWithAck('clock')))
+  }
+  assert.equal((await stranger.emitWithAck('share:relay', watch)).ok, false)
+  ok(await stranger.emitWithAck('create', { name: 'Чужой' }))
+  assert.equal((await stranger.emitWithAck('share:relay', watch)).ok, false)
+  assert.equal((await host.emitWithAck('share:relay', watch)).ok, false)
+  assert.equal((await viewer.socket.emitWithAck('share:relay', { ...watch, attempt: '' })).ok, false)
+  host.emit('share:part', header)
+  await flush()
+  assert.equal(received.length, 0)
+  ok(await viewer.socket.emitWithAck('share:relay', watch))
+  await host.emitWithAck('clock')
+  assert.deepEqual(requests, [{ ...watch, from: viewer.selfId }])
+  stranger.emit('share:part', header)
+  other.socket.emit('share:part', header)
+  other.socket.emit('share:cancel', watch)
+  viewer.socket.emit('share:cancel', { ...watch, attempt: 'old' })
+  host.emit('share:part', part)
+  host.emit('share:part', { ...header, to: other.selfId })
+  host.emit('share:part', { ...header, attempt: 'old' })
+  host.emit('share:part', { ...header, mediaId: 'old' })
+  host.emit('share:part', { ...header, mime: 'text/html' })
+  host.emit('share:part', { ...header, data: new ArrayBuffer(48 * 1024 + 1) })
+  await flush()
+  assert.equal(received.length, 0)
+  assert.equal(cancelled.length, 0)
+  host.emit('share:part', header)
+  host.emit('share:part', header) // duplicate initialization
+  host.emit('share:part', part)
+  await flush()
+  assert.deepEqual(received.map(p => [p.mime, ...new Uint8Array(p.data)]), [
+    [mime, 26, 69, 223, 163], [undefined, 24, 83, 128, 103],
+  ])
+  assert.deepEqual(leaks, [])
+  viewer.socket.emit('share:cancel', watch)
+  await viewer.socket.emitWithAck('clock')
+  host.emit('share:part', part)
+  await flush()
+  assert.deepEqual(cancelled, [{ ...watch, from: viewer.selfId }])
+  ok(await viewer.socket.emitWithAck('share:relay', watch))
+  ok(await viewer.socket.emitWithAck('share:watch', watch))
+  host.emit('share:part', header)
+  await flush()
+  assert.equal(received.length, 2)
+  ok(await viewer.socket.emitWithAck('share:relay', watch))
+  const back = await join('Вася', viewer.token)
+  back.socket.on('share:part', p => received.push(p))
+  host.emit('share:part', header)
+  await flush(back.socket)
+  assert.equal(received.length, 2)
+  ok(await back.socket.emitWithAck('share:relay', watch))
+  host.emit('share:part', { ...part, error: true, data: new ArrayBuffer(0) })
+  host.emit('share:part', header)
+  await flush(back.socket)
+  assert.equal(received.length, 3)
+  assert.equal(received[2].error, true)
+  assert.equal(received[2].data.byteLength, 0)
+  ok(await back.socket.emitWithAck('share:relay', watch))
+  ok(await host.emitWithAck('share:stop', { mediaId }))
+  host.emit('share:part', header)
+  await flush(back.socket)
+  assert.equal(received.length, 3)
+  assert.deepEqual(leaks, [])
+})
+
+test('Превышение лимита трансляции завершает только один поток и сохраняет чат', async t => {
+  const { host, join } = await fixture(t)
+  const viewer = await join()
+  const other = await join('Юля')
+  const mediaId = ok(await host.emitWithAck('source', { kind: 'screen' })).id
+  const watch = { mediaId, attempt: 'a1' }
+  for (const guest of [viewer, other]) ok(await guest.socket.emitWithAck('share:relay', watch))
+  const cancelled: unknown[] = []
+  const delivered: boolean[] = [], normal: boolean[] = []
+  host.on('share:cancel', request => cancelled.push(request))
+  viewer.socket.on('share:part', p => delivered.push(Boolean(p.error)))
+  other.socket.on('share:part', p => normal.push(Boolean(p.error)))
+  const block = { ...watch, to: viewer.selfId, data: new ArrayBuffer(48 * 1024) }
+  const mime = 'video/webm;codecs=vp8'
+  host.emit('share:part', { ...block, mime })
+  for (let i = 0; i < 47; i++) host.emit('share:part', block)
+  host.emit('share:part', { ...block, to: other.selfId, mime })
+  await host.emitWithAck('clock')
+  ok(await viewer.socket.emitWithAck('chat', { text: 'Чат работает' }))
+  await other.socket.emitWithAck('clock')
+  assert.deepEqual(cancelled, [{ ...watch, from: viewer.selfId }])
+  assert.equal(delivered[0], false)
+  assert.equal(delivered.indexOf(true), delivered.length - 1)
+  assert.deepEqual(normal, [false])
 })
 
 test('До шести голосовых участников, отправка только адресату в своей комнате', async t => {

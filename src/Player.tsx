@@ -147,7 +147,7 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
   const add = <button data-testid="add-video" disabled={!connected} className={media ? 'secondary' : 'primary'}
     onClick={() => setDialog(true)}>{media ? <Replace /> : <Plus />}{media ? 'Сменить видео' : 'Добавить видео'}</button>
   const cast = <button data-testid="share-tab" className="secondary" disabled={!connected||share.pending}
-    title="Выберите вкладку с фильмом и включите передачу звука" onClick={share.start}><MonitorUp/><span>{share.pending?'Выберите вкладку…':'Показать вкладку'}</span></button>
+    title="Включите звук вкладки. Если прямая связь недоступна, показ пойдёт через сервер без записи." onClick={share.start}><MonitorUp/><span>{share.pending?'Выберите вкладку…':'Показать вкладку'}</span></button>
   const catchUp = <button className="secondary" data-testid="catch-up" disabled={!ready}
     title="Перейти к текущей позиции комнаты" onClick={() => {
       align(true)
