@@ -164,6 +164,17 @@ class TabCast {
       if (screen && !androidApp && surface !== 'window' && surface !== 'monitor') {
         throw new Error('Выберите окно или весь экран. Для вкладок есть отдельная кнопка.')
       }
+      // Some browser captures send two quick initial frames and then only
+      // update on changes. With slow video this produces gaps in the WebM
+      // timeline. A minimum cadence can only be requested *after* selection.
+      if (!androidApp && video.applyConstraints) {
+        try {
+          await video.applyConstraints({
+            ...video.getConstraints(), frameRate: { min: 20, ideal: 30, max: 30 },
+          })
+        } catch { /* Older capture sources can still send their native cadence. */ }
+        if (revision !== this.revision) return release(stream)
+      }
       if (!socket.connected || !this.host || video.readyState === 'ended') {
         throw new Error('Не удалось начать показ. Проверьте соединение и выберите источник снова.')
       }

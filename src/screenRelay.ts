@@ -9,9 +9,13 @@ const chunkSize = 48 * 1024
 
 export function relayTab(stream: MediaStream, watch: Watch, to: string, failed: () => void) {
   const mime = stream.getAudioTracks().some(t => t.readyState === 'live') ? withAudio : videoOnly
-  const recorder = new MediaRecorder(stream, {
+  // Periodic key frames let MediaSource recover promptly after a gap in
+  // the capture. Browsers without this optional setting ignore it.
+  const options = {
     mimeType: mime, videoBitsPerSecond: 850000, audioBitsPerSecond: 64000,
-  })
+    videoKeyFrameIntervalDuration: 1500,
+  }
+  const recorder = new MediaRecorder(stream, options)
   let first = true
   let stopped = false
   let queue = Promise.resolve()

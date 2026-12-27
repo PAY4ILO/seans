@@ -74,6 +74,22 @@ test('MV3 · гостю нужна выдача прав для паузы и п
     return guest.locator('video').evaluate(v => v.videoWidth > 0 && !v.paused)
   }).toBe(true)
 
+  // Exercise an actual low-frame-rate tab, including the server route in
+  // a separate viewing window. Decoded metadata alone isn't a playing frame.
+  await guest.getByTestId('via-server').click()
+  await expect.poll(async () => {
+    const start = guest.getByTestId('start-viewing')
+    if (await start.isVisible()) await start.click()
+    return guest.locator('video').evaluate(v => v.src.startsWith('blob:') &&
+      !v.paused && v.readyState >= 2 && v.currentTime > 2)
+  }).toBe(true)
+  const viewing = guest.waitForEvent('popup')
+  await guest.getByTestId('share-popout').click()
+  const secondWindow = await viewing
+  await expect.poll(() => secondWindow.locator('video').evaluate(v =>
+    v.videoWidth > 0 && !v.paused && v.currentTime > 0.3)).toBe(true)
+  await guest.bringToFront()
+
   // Run the real popup click handler while keeping the source tab selected
   // (a standalone extension page would otherwise report itself as active).
   const popup = await context.newPage()
@@ -110,6 +126,7 @@ test('MV3 · гостю нужна выдача прав для паузы и п
     await expect(original).toHaveJSProperty('paused', false)
   }
   await expect(control).toHaveAttribute('title', 'Пауза')
+  await guest.locator('video').hover({ force: true })
   await control.click()
   await expect(original).toHaveJSProperty('paused', true)
   await expect(hostControl).toHaveAttribute('title', 'Воспроизвести')

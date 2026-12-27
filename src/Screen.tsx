@@ -130,9 +130,12 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
     const el=video.current!
     const timer=window.setInterval(()=>{
       if(!el.paused&&el.buffered.length){
-        const end=el.buffered.end(el.buffered.length-1)
+        const ranges=el.buffered
+        const start=ranges.start(ranges.length-1)
+        const end=ranges.end(ranges.length-1)
         const lead=end-el.currentTime
-        if(lead>1.8 && !el.seeking)el.currentTime=Math.max(0,end-0.55)
+        const stalled=el.readyState<3 && el.currentTime<start && end-start>0.25
+        if((lead>1.8||stalled) && !el.seeking)el.currentTime=Math.max(start,end-0.55)
         el.playbackRate=lead>0.85?1.06:lead<0.44?1:el.playbackRate
       }
     },350)
