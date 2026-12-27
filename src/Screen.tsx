@@ -88,7 +88,7 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
   const [full,setFull]=useState(false)
   const [busy,setBusy]=useState(false)
   const {stream,error,relayURL}=share
-  useRemote(host?stream?.getVideoTracks()[0]:undefined,media.id)
+  useRemote(host&&!share.screen?stream?.getVideoTracks()[0]:undefined,media.id)
   const linked=media.kind==='screen'&&media.remote
   const playing=room.player.playing
   const start=()=>video.current?.play().then(()=>setBlocked(false)).catch(()=>setBlocked(true))
@@ -111,6 +111,7 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
     },12000)
     return ()=>{
       active=false
+      el.playbackRate=1
       clearTimeout(timer)
       el.srcObject=null
       if(relayURL){el.removeAttribute('src');el.load()}
@@ -124,9 +125,11 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
     const timer=window.setInterval(()=>{
       if(!el.paused&&el.buffered.length){
         const end=el.buffered.end(el.buffered.length-1)
-        if(end-el.currentTime>4)el.currentTime=Math.max(0,end-1.2)
+        const lead=end-el.currentTime
+        if(lead>1.8 && !el.seeking)el.currentTime=Math.max(0,end-0.55)
+        el.playbackRate=lead>0.85?1.06:lead<0.44?1:el.playbackRate
       }
-    },1200)
+    },350)
     return ()=>clearInterval(timer)
   },[relayURL])
   function ready(value:boolean){
@@ -158,7 +161,7 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
       {!host&&relayURL&&<button className="positive" onClick={share.retry}>Попробовать напрямую</button>}
       {host&&<button className="danger" data-testid="share-stop" onClick={share.stop}><Square size={16}/>Завершить показ</button>}</div>
     {host&&<div className="soft">Если прямое соединение недоступно, показ идёт через сервер без записи.</div>}
-    {host&&!share.hasAudio&&<div className="warning" data-testid="share-no-audio">Для передачи звука выберите вкладку заново и включите звук вкладки.</div>}
-    {host&&!linked&&<div className="soft">Для общей паузы подключите видео через значок расширения на вкладке с фильмом. <button className="positive" onClick={install}>Установить расширение</button></div>}
+    {host&&!share.hasAudio&&<div className="warning" data-testid="share-no-audio">Видео без звука. Включите передачу аудио при выборе источника, если она доступна.</div>}
+    {host&&!share.screen&&!linked&&<div className="soft">Для общей паузы подключите видео через значок расширения на вкладке с фильмом. <button className="positive" onClick={install}>Установить расширение</button></div>}
   </>
 }

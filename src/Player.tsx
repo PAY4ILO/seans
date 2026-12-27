@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { TabShare } from './useTabShare'
+import { androidApp, androidDownload, mobile } from './androidCapture'
+import { Dialog } from './common'
+import { Monitor } from 'lucide-react'
 import { MonitorUp, AlertCircle, Captions, Check, Clapperboard, FileVideo, FolderOpen, LoaderCircle,
   Maximize, Minimize, Pause, Play, Plus, RefreshCw, Replace, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react'
 import type { Action, Media, Room } from '../shared/protocol'
@@ -15,6 +18,7 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
   const { player } = room
   const { media, playing } = player
   const [dialog, setDialog] = useState(false)
+  const [chooseScreen, setChooseScreen] = useState(false)
   const [copy, setCopy] = useState<{ id: string; file: File } | null>(null)
   const [volume, setVolume] = useState(0.8)
   const [muted, setMuted] = useState(false)
@@ -146,8 +150,14 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
   const openCopy = () => fileInput.current?.click()
   const add = <button data-testid="add-video" disabled={!connected} className={media ? 'secondary' : 'primary'}
     onClick={() => setDialog(true)}>{media ? <Replace /> : <Plus />}{media ? 'Сменить видео' : 'Добавить видео'}</button>
-  const cast = <button data-testid="share-tab" className="secondary" disabled={!connected||share.pending}
-    title="Включите звук вкладки. Если прямая связь недоступна, показ пойдёт через сервер без записи." onClick={share.start}><MonitorUp/><span>{share.pending?'Выберите вкладку…':'Показать вкладку'}</span></button>
+  const cast = <>
+    {!mobile && <button data-testid="share-tab" className="secondary" disabled={!connected||share.pending}
+      title="Включите звук вкладки. Если прямая связь недоступна, показ пойдёт через сервер без записи." onClick={share.start}>
+      <MonitorUp/><span>{share.pending&&!share.screen?'Выберите вкладку…':'Показать вкладку'}</span></button>}
+    {(!mobile || androidApp || /Android/.test(navigator.userAgent)) && <button data-testid="share-screen" className="secondary"
+      disabled={!connected||share.pending} title="Показать экран или окно" onClick={()=>setChooseScreen(true)}>
+      <Monitor/><span>{mobile?'Показать экран':'Экран'}</span></button>}
+  </>
   const catchUp = <button className="secondary" data-testid="catch-up" disabled={!ready}
     title="Перейти к текущей позиции комнаты" onClick={() => {
       align(true)
@@ -173,7 +183,7 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
       {!media ? <div className="stage-empty">
         <div className="projector"><Clapperboard /></div>
         <h2>{host ? 'Что посмотрим?' : 'Ждём видео'}</h2>
-        <p>{host ? 'Добавьте ссылку, выберите файл или покажите вкладку со звуком.' :
+        <p>{host ? (mobile ? 'Добавьте ссылку на видео или выберите файл на телефоне.' : 'Добавьте видео или покажите вкладку, окно или весь экран.') :
           hostName ? 'Ведущий ' + hostName + ' скоро добавит видео.' : 'Ждём возвращения ведущего.'}</p>
         {host && <div className="sources">{add}{cast}</div>}
       </div> : needFile ? <div className="stage-empty">
@@ -247,5 +257,18 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
       <AlertCircle /><span>Длительность отличается больше чем на 2 секунды у {mismatched.map(m => m.name + ' (' + timeLabel(m.duration!) + ')').join(', ')}. Проверьте копии файла.</span>
     </div>}
     {dialog && <SourceDialog close={() => setDialog(false)} onSource={onSource} />}
+    {chooseScreen && host && <Dialog title="Показать экран" close={()=>setChooseScreen(false)}>
+      {mobile && !androidApp ? <>
+        <p>Для показа экрана телефона откройте комнату в приложении «Сеанс» для Android 10 или новее. В браузере телефона можно смотреть и общаться.</p>
+        <a className="primary full zip" href={androidDownload}>Скачать APK для Android</a>
+      </> : <>
+        <p>{androidApp ? 'Подтвердите показ в системном окне Android. Приложения могут запрещать передачу звука или изображения.' :
+          'Выберите окно или весь экран. Для звука на Windows выберите весь экран и включите передачу системного аудио.'}</p>
+        <p>Зрители могут увидеть уведомления и услышать другие приложения. Закройте всё личное. Если прямая связь недоступна, показ пойдёт через сервер без записи.</p>
+        <button data-testid="confirm-screen" className="primary full" onClick={()=>{setChooseScreen(false);void share.startScreen()}}>
+          <Monitor/>Выбрать экран
+        </button>
+      </>}
+    </Dialog>}
   </>
 }

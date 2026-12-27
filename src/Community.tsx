@@ -141,6 +141,10 @@ export function VoicePanel({ voice, connected }: {voice: Voice; connected: boole
         <button data-testid="voice-leave" className="hangup icon" title="Выйти из голоса" onClick={voice.leave}><PhoneOff /></button>
       </> : <button data-testid="voice-join" className="secondary" onClick={voice.join} disabled={!connected}><Mic />Войти в голос</button>}
     </div>
+    {voice.joined && (voice.viaServer || voice.canRelay) && <div className="voice-route">
+      {voice.viaServer && <span data-testid="voice-via-server">Голос через сервер</span>}
+      {voice.canRelay && <button className="positive" data-testid="voice-relay" onClick={voice.useRelay}>Подключить через сервер</button>}
+    </div>}
     {voice.error && <div className="error" role="alert">{voice.error}</div>}
     {voice.needsGesture && <button onClick={voice.resumeAudio} className="tinted full">Включить звук голосового чата</button>}
   </section>

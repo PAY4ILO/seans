@@ -1,5 +1,10 @@
 .sources,.zip,.live-tools,.dialog-body .grant { display:flex;align-items:center;gap:12px }
 .sources .secondary { min-height:48px; background:#141c2ecc }
+.sources { max-width:100%; justify-content:center; flex-wrap:wrap }
+@media (min-width:761px) and (max-width:1120px) {
+  .sources .secondary,.sources .primary { font-size:13px; padding:0 12px;gap:6px; }
+  .media-actions .secondary:has(svg) span { display:none }
+}
 .rights,.install-open { margin-left:auto; color:var(--mint); font-size:14px }
 .install-open { margin-right:25px; color:white; text-shadow:0 1px 5px #000 }
 .zip {justify-content:center;cursor:pointer}
@@ -137,6 +142,7 @@ input[type=range]::-moz-range-thumb { background: var(--mint); width: 12px; heig
 .headset svg { width: 23px; height: 23px }
 .headset.online { background: #65f1d114; color: var(--mint) }
 .voice-label { margin-right: auto }
+.voice-route { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; margin-top:8px; color:var(--muted); font-size:12px; }
 .voice-label h2,.section-title { font-weight: 750; font-size: 16px; letter-spacing: -.35px }
 .voice-label span { color: var(--muted); font-size: 13px }
 .voice .hangup { color: #ff969e; background: #ff767626; height: 42px; width: 42px }

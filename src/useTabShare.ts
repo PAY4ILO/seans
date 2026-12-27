@@ -3,18 +3,20 @@ import type { Room, ServerEvents, Signal, Watch } from '../shared/protocol'
 import type { Notice } from './common'
 import { socket } from './connection'
 import { RelayVideo, relayTab } from './screenRelay'
+import { androidApp, captureAndroid, stopAndroid } from './androidCapture'
 
 type State = {
   stream: MediaStream | null
   relayURL?: string
   viaServer?: boolean
+  screen?: boolean
   status: string
   error: string
   pending: boolean
   hasAudio: boolean
 }
 const idle: State = { stream: null, status: '', error: '', pending: false, hasAudio: false }
-const audioHint = 'Вкладка без звука. Завершите показ и выберите её заново с включённым звуком вкладки.'
+const audioHint = 'Нет аудиодорожки. Проверьте разрешение на передачу звука при выборе источника.'
 const captureOptions = {
   video: {
     displaySurface: 'browser', frameRate: { ideal: 30, max: 30 },
@@ -54,6 +56,7 @@ class TabCast {
   private mediaId = ''
   private room: Room
   private capture: MediaStream | null = null
+  private screen = false
   private incoming: MediaStream | null = null
   private pending = false
   private revision = 0
@@ -106,6 +109,7 @@ class TabCast {
     for (const relay of this.relays.values()) relay.stop()
     this.relays.clear()
     release(this.capture)
+    if (androidApp) stopAndroid()
     release(this.incoming)
     this.capture = this.incoming = null
     this.render(idle)
@@ -134,26 +138,34 @@ class TabCast {
     }
   }
 
-  async start() {
+  async start(screen = false) {
     if (this.pending || this.mediaId || !socket.connected || !this.host) return
     if (!window.isSecureContext) return this.notify('Для показа вкладки нужен HTTPS или localhost.')
-    if ((!window.RTCPeerConnection && !window.MediaRecorder) || !navigator.mediaDevices?.getDisplayMedia) {
-      return this.notify('Показ вкладки недоступен. Откройте комнату в Chrome или Edge на компьютере.')
+    if ((!window.RTCPeerConnection && !window.MediaRecorder) || (!androidApp && !navigator.mediaDevices?.getDisplayMedia)) {
+      return this.notify('Для показа используйте приложение Android или Chrome или Edge на компьютере.')
     }
+    this.screen = screen
     const revision = ++this.revision
     this.pending = true
-    this.render({ ...idle, pending: true, status: 'Выберите вкладку…' })
+    this.render({ ...idle, pending: true, screen, status: 'Выберите источник…' })
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia(captureOptions)
+      const desktop = { ...captureOptions, video: { ...captureOptions.video, displaySurface: 'monitor' },
+        monitorTypeSurfaces: 'include', systemAudio: 'include', windowAudio: 'window' }
+      const stream = androidApp && screen ? await captureAndroid()
+        : await navigator.mediaDevices.getDisplayMedia(screen ? desktop : captureOptions)
       if (revision !== this.revision) return release(stream)
       this.capture = stream
       const video = stream.getVideoTracks()[0]
       // Picker options are only hints. Never publish an unverified surface.
-      if (video?.getSettings().displaySurface !== 'browser') {
+      const surface = video?.getSettings().displaySurface
+      if (!screen && surface !== 'browser') {
         throw new Error('Для показа выберите отдельную вкладку браузера. Окно и весь экран не передаются.')
       }
+      if (screen && !androidApp && surface !== 'window' && surface !== 'monitor') {
+        throw new Error('Выберите окно или весь экран. Для вкладок есть отдельная кнопка.')
+      }
       if (!socket.connected || !this.host || video.readyState === 'ended') {
-        throw new Error('Не удалось начать показ. Проверьте соединение и выберите вкладку снова.')
+        throw new Error('Не удалось начать показ. Проверьте соединение и выберите источник снова.')
       }
       video.onended = this.stop
       const audio = stream.getAudioTracks()[0]
@@ -170,8 +182,8 @@ class TabCast {
       this.stop()
       if (e instanceof DOMException) {
         this.notify(e.name === 'NotAllowedError' || e.name === 'AbortError'
-          ? 'Показ отменён или браузер не разрешил захват вкладки.'
-          : 'Не удалось захватить вкладку. Проверьте разрешения браузера.')
+          ? 'Показ отменён или браузер не разрешил захват.'
+          : 'Не удалось начать показ. Проверьте разрешения браузера.')
       } else {
         this.notify(e instanceof Error && e.message !== 'operation has timed out'
           ? e.message : 'Нет ответа от сервера. Попробуйте начать показ снова.')
@@ -185,7 +197,8 @@ class TabCast {
     const hasAudio = stream.getAudioTracks().some(track => track.readyState === 'live')
     const audio = hasAudio ? 'со звуком' : 'без звука'
     const viaServer = this.relays.size ? ' · Через сервер: ' + this.relays.size : ''
-    this.render({ ...idle, stream, hasAudio, status: 'Показываете вкладку ' + audio + viaServer })
+    this.render({ ...idle, stream, screen: this.screen, hasAudio,
+      status: (this.screen ? 'Показываете экран ' : 'Показываете вкладку ') + audio + viaServer })
   }
 
   retry = () => {
@@ -262,7 +275,7 @@ class TabCast {
     const failed = () => {
       this.stopRelay(from)
       if (socket.connected) socket.emit('share:part', { mediaId, attempt, to: from, data: new ArrayBuffer(0), error: true })
-      this.notify('Не удалось передать вкладку через сервер. Проверьте скорость отдачи и попробуйте ещё раз.')
+      this.notify('Не удалось передать видео через сервер. Проверьте скорость отдачи и попробуйте ещё раз.')
     }
     try {
       const stop = relayTab(this.capture, { mediaId, attempt }, from, failed)
@@ -337,7 +350,7 @@ class TabCast {
         stream.addTrack(track)
         if (track.kind === 'video') track.onended = () => this.fail(p)
         if (stream.getVideoTracks().length) {
-          this.render({ ...idle, stream, hasAudio: !!stream.getAudioTracks().length, status: 'Трансляция вкладки' })
+          this.render({ ...idle, stream, hasAudio: !!stream.getAudioTracks().length, status: 'Прямой показ' })
         }
       }
     }
@@ -347,7 +360,7 @@ class TabCast {
     const check = () => {
       clearTimeout(p.timer)
       if (pc.connectionState === 'failed') this.fail(p)
-      else if (pc.connectionState !== 'connected') p.timer = setTimeout(() => this.fail(p), this.host ? 15000 : 8000)
+      else if (pc.connectionState !== 'connected') p.timer = setTimeout(() => this.fail(p), this.host ? 12000 : 5500)
     }
     pc.onconnectionstatechange = check
     check()
@@ -401,6 +414,7 @@ export function useTabShare(room: Room, selfId: string, connected: boolean, iceS
   return {
     ...state,
     start: async () => { await cast.current?.start() },
+    startScreen: async () => { await cast.current?.start(true) },
     stop: () => cast.current?.stop(),
     retry: () => cast.current?.retry(),
     useRelay: () => cast.current?.useRelay(),

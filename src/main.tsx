@@ -7,6 +7,9 @@ import { home } from './routes'
 import { Brand, Dialog } from './common'
 import { WatchRoom } from './WatchRoom'
 import { Install } from './Screen'
+import { InstallApp } from './InstallApp'
+import { androidApp, mobile } from './androidCapture'
+import { roomPath } from './routes'
 import './style.css'
 import './room.css'
 
@@ -33,6 +36,8 @@ function App() {
   }, [pending])
   const [help, setHelp] = useState(false)
   const [install,setInstall]=useState(false)
+  const [paste,setPaste]=useState(false)
+  const [invalid,setInvalid]=useState(false)
   const [name, setName] = useState('')
   const field = useRef<HTMLInputElement>(null)
   const [missing, setMissing] = useState(false)
@@ -46,8 +51,11 @@ function App() {
   return <div className="landing">
     <header className="welcome-nav">
       <Brand />
-      <button className="install-open" onClick={()=>setInstall(true)}>Установить расширение</button>
-      <button className="help-button" onClick={() => setHelp(true)}><CircleHelp />Как это работает?</button>
+      {!mobile && <button className="install-open" onClick={()=>setInstall(true)}>Установить расширение</button>}
+      <InstallApp />
+      <button className="help-button how-it-works" onClick={() => setHelp(true)} aria-label="Как это работает?">
+        <CircleHelp /><span>Как это работает?</span>
+      </button>
     </header>
     <main className="intro">
       <h1>{linkId ? 'Вас ждут' : 'Смотрите'}<br />
@@ -77,6 +85,9 @@ function App() {
         {pending && slow && <div role="status">После простоя сервер может запускаться около минуты. Повторяем подключение автоматически.</div>}
         {(missing || error) && <div className="error" role="alert">{missing ? 'Введите ник или нажмите на кубики.' : error}</div>}
         {linkId && <a className="back-home" href={home}>{error ? 'Создать свою комнату' : <><X />Отменить</>}</a>}
+        {!linkId && !pending && <button type="button" className="back-home" onClick={()=>{setInvalid(false);setPaste(true)}}>
+          <Link2 size={16}/>Войти по ссылке
+        </button>}
       </form>
     </main>
     <footer className="benefits">
@@ -86,6 +97,23 @@ function App() {
     </footer>
     {help && <Help close={() => setHelp(false)} />}
     {install && <Install close={()=>setInstall(false)} />}
+    {paste && <Dialog title="Войти по ссылке" close={()=>setPaste(false)}>
+      <form className="invite-form" onSubmit={e=>{
+        e.preventDefault()
+        try {
+          const url = new URL(String(new FormData(e.currentTarget).get('link')).trim())
+          if (![location.origin, 'https://pay4ilo.github.io', 'https://seans-cwcr.onrender.com'].includes(url.origin)) throw Error()
+          const id = url.pathname.match(/^\/room\/([\w-]{22})\/?$/)?.[1] ?? url.searchParams.get('room')
+          if (!id || !/^[\w-]{22}$/.test(id)) throw Error()
+          location.assign(roomPath(id))
+        } catch { setInvalid(true) }
+      }}>
+        <p>Вставьте приглашение из чата, чтобы открыть комнату {androidApp?'в приложении':'здесь'}.</p>
+        <input type="text" name="link" className="field" placeholder="Ссылка на комнату" required autoFocus/>
+        {invalid&&<div role="alert" className="error">Проверьте ссылку на комнату «Сеанс».</div>}
+        <button className="primary full">Открыть комнату</button>
+      </form>
+    </Dialog>}
   </div>
 }
 

@@ -55,7 +55,7 @@ for (const [path, duration] of [['/hls/film.m3u8?key=test', 18], ['/download?id=
 }
 
 type Capture = {
-  mode: 'sound' | 'silent' | 'denied' | 'window'
+  mode: 'sound' | 'silent' | 'denied' | 'window' | 'monitor'
   tracks: MediaStreamTrack[]
   attempts: number
   audioRequested: boolean
@@ -79,7 +79,7 @@ function syntheticTab(page: Page, mode: Capture['mode']) {
         const stream = canvas.captureStream(12)
         const video = stream.getVideoTracks()[0]
         const settings = video.getSettings.bind(video)
-        const displaySurface = capture.mode === 'window' ? 'window' : 'browser'
+        const displaySurface = capture.mode === 'window' || capture.mode === 'monitor' ? capture.mode : 'browser'
         video.getSettings = () => ({ ...settings(), displaySurface })
         let frame = 0
         const draw = setInterval(() => {
@@ -89,7 +89,7 @@ function syntheticTab(page: Page, mode: Capture['mode']) {
           ctx.fillStyle = '#45ffd9'
           ctx.fillRect((frame++ * 9) % 280, 40, 40, 100)
         }, 75)
-        if (capture.mode === 'sound') {
+        if (capture.mode === 'sound' || capture.mode === 'monitor') {
           const audio = new AudioContext()
           const tone = audio.createOscillator()
           const output = audio.createMediaStreamDestination()
@@ -186,6 +186,26 @@ test('Трансляция вкладки со звуком, поздний зр
       )).toBe('closed')
     }
   } finally { await Promise.all([guest.close(), late.close()]) }
+})
+
+test('Отдельное подтверждение экрана со звуком и завершение показа', async ({ page: host, browser }) => {
+  await syntheticTab(host, 'monitor')
+  const guest = await browser.newPage()
+  try {
+    await enter(host, 'Саша')
+    await joinViewer(guest, 'Ира', host.url())
+    await host.getByTestId('share-screen').click()
+    await expect(host.getByTestId('confirm-screen')).toBeVisible()
+    expect(await host.evaluate(() => (window as unknown as Instrumented).capture.attempts)).toBe(0)
+    await host.getByTestId('confirm-screen').click()
+    await expect(host.getByTestId('share-status')).toContainText('экран со звуком')
+    await receiving(guest,true)
+    await host.getByTestId('share-stop').click()
+    await expect(guest.getByTestId('share-status')).toBeHidden()
+    await expect.poll(() => host.evaluate(() =>
+      (window as unknown as Instrumented).capture.tracks.every(t => t.readyState === 'ended'),
+    )).toBe(true)
+  } finally { await guest.close() }
 })
 
 test('Отказ в разрешении, работа чата и трансляция без аудиодорожки', async ({ page: host, browser }) => {

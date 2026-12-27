@@ -23,9 +23,9 @@ async function fixture(t: TestContext, options: Parameters<typeof createWatchSer
   const address = httpServer.address()
   assert(address && typeof address === 'object')
 
-  const client = async () => {
+  const client = async (transport: 'websocket' | 'polling' = 'websocket') => {
     const socket: Connection = connect('http://127.0.0.1:' + address.port, {
-      forceNew: true, transports: ['websocket'], reconnection: false, ackTimeout: 2000,
+      forceNew: true, transports: [transport], reconnection: false, ackTimeout: 2000,
     })
     clients.push(socket)
     await new Promise<void>((resolve, reject) => {
@@ -337,4 +337,143 @@ test('До шести голосовых участников, отправка 
   await left
   ok(await guests[4].socket.emitWithAck('voice:join'))
   assert.deepEqual(received, [{ from: session.selfId, voiceId: hostVoice.voiceId, data: signal.data }])
+})
+
+function listenVoice(socket: Connection) {
+  const peers: unknown[] = []
+  const frames: unknown[] = []
+  socket.on('voice:relay', peer => peers.push(peer))
+  socket.on('voice:audio', ({ from, voiceId, data }) => {
+    frames.push({ from, voiceId, length: data.byteLength, first: new Uint8Array(data)[0] })
+  })
+  return { peers, frames }
+}
+
+function audioFrame(voiceId: string, value = 42) {
+  return { voiceId, data: new Uint8Array(1280).fill(value).buffer }
+}
+
+test('Голос через сервер передаётся только активным парам в комнате с учётом мута', async t => {
+  const { host, session, client, join } = await fixture(t)
+  const guest = await join()
+  const other = await join('Юля')
+  const stranger = await client()
+  const a = listenVoice(host), b = listenVoice(guest.socket), c = listenVoice(other.socket)
+  const outsider = listenVoice(stranger)
+  const voice = ok(await host.emitWithAck('voice:join'))
+  const aPeer = { from: session.selfId, ...voice }
+  const toA = { to: session.selfId, ...voice }
+  assert.equal((await stranger.emitWithAck('voice:relay', toA)).ok, false)
+  ok(await stranger.emitWithAck('create', { name: 'Чужой' }))
+  ok(await stranger.emitWithAck('voice:join'))
+  assert.equal((await stranger.emitWithAck('voice:relay', toA)).ok, false)
+  assert.equal((await host.emitWithAck('voice:relay', toA)).ok, false)
+  assert.equal((await guest.socket.emitWithAck('voice:relay', toA)).ok, false)
+  const bVoice = ok(await guest.socket.emitWithAck('voice:join'))
+  const cVoice = ok(await other.socket.emitWithAck('voice:join'))
+  const bPeer = { from: guest.selfId, ...bVoice }
+  const toB = { to: guest.selfId, ...bVoice }
+  assert.equal((await host.emitWithAck('voice:relay', { ...toB, ...cVoice })).ok, false)
+  ok(await host.emitWithAck('voice:relay', toB))
+  ok(await guest.socket.emitWithAck('voice:relay', toA))
+  assert.deepEqual(a.peers, [bPeer])
+  assert.deepEqual(b.peers, [aPeer])
+  host.emit('voice:audio', audioFrame(voice.voiceId, 1)) // muted by default
+  ok(await host.emitWithAck('voice:mute', { muted: false }))
+  host.emit('voice:audio', audioFrame(bVoice.voiceId, 2))
+  host.emit('voice:audio', { ...voice, data: new ArrayBuffer(1279) })
+  host.emit('voice:audio', { ...voice, data: new ArrayBuffer(1281) })
+  host.emit('voice:audio', { ...voice, data: { byteLength: 1280 } as ArrayBuffer })
+  host.emit('voice:audio', audioFrame(voice.voiceId))
+  ok(await host.emitWithAck('voice:mute', { muted: true }))
+  host.emit('voice:audio', audioFrame(voice.voiceId, 3))
+  await host.emitWithAck('clock')
+  ok(await guest.socket.emitWithAck('voice:mute', { muted: false }))
+  guest.socket.emit('voice:audio', audioFrame(bVoice.voiceId, 7))
+  await guest.socket.emitWithAck('clock')
+  await host.emitWithAck('clock')
+  await other.socket.emitWithAck('clock')
+  assert.deepEqual(b.frames, [{ ...aPeer, length: 1280, first: 42 }])
+  assert.deepEqual(a.frames, [{ ...bPeer, length: 1280, first: 7 }])
+  assert.deepEqual(c, { peers: [], frames: [] })
+  ok(await other.socket.emitWithAck('voice:relay', toA))
+  ok(await host.emitWithAck('voice:mute', { muted: false }))
+  host.emit('voice:audio', audioFrame(voice.voiceId, 8))
+  await host.emitWithAck('clock')
+  for (const listener of [guest.socket, other.socket, stranger]) await listener.emitWithAck('clock')
+  assert.deepEqual(b.frames.slice(1), [{ ...aPeer, length: 1280, first: 8 }])
+  assert.deepEqual(c.frames, b.frames.slice(1))
+  assert.deepEqual(outsider, { peers: [], frames: [] })
+})
+
+test('Смена голосовой сессии, замена сокета и переподключение сбрасывают пары', async t => {
+  const { host, session, join } = await fixture(t)
+  const guest = await join()
+  const voice = ok(await host.emitWithAck('voice:join'))
+  const toHost = { to: session.selfId, ...voice }
+  const old = ok(await guest.socket.emitWithAck('voice:join'))
+  ok(await guest.socket.emitWithAck('voice:relay', toHost))
+  ok(await host.emitWithAck('voice:mute', { muted: false }))
+  const a = listenVoice(host)
+  const b = listenVoice(guest.socket)
+  ok(await guest.socket.emitWithAck('voice:leave'))
+  const fresh = ok(await guest.socket.emitWithAck('voice:join'))
+  assert.notEqual(fresh.voiceId, old.voiceId)
+  assert.equal((await host.emitWithAck('voice:relay', { to: guest.selfId, ...old })).ok, false)
+  host.emit('voice:audio', audioFrame(voice.voiceId))
+  await host.emitWithAck('clock')
+  ok(await guest.socket.emitWithAck('voice:relay', toHost))
+  assert.deepEqual(b.frames, [])
+  ok(await guest.socket.emitWithAck('voice:mute', { muted: false }))
+  guest.socket.emit('voice:audio', audioFrame(old.voiceId))
+  guest.socket.emit('voice:audio', audioFrame(fresh.voiceId))
+  await guest.socket.emitWithAck('clock')
+  await host.emitWithAck('clock')
+  assert.deepEqual(a.frames, [{ from: guest.selfId, ...fresh, length: 1280, first: 42 }])
+  const replacement = await join('Вася', guest.token)
+  const c = listenVoice(replacement.socket)
+  ok(await replacement.socket.emitWithAck('voice:join'))
+  host.emit('voice:audio', audioFrame(voice.voiceId))
+  await host.emitWithAck('clock')
+  ok(await replacement.socket.emitWithAck('voice:relay', toHost))
+  assert.deepEqual(c.frames, [])
+  const gone = untilRoom(host, room => !room.members.some(m => m.id === guest.selfId))
+  replacement.socket.disconnect()
+  await gone
+  const back = await join('Вася', guest.token)
+  const d = listenVoice(back.socket)
+  ok(await back.socket.emitWithAck('voice:join'))
+  host.emit('voice:audio', audioFrame(voice.voiceId, 1))
+  await host.emitWithAck('clock')
+  ok(await back.socket.emitWithAck('voice:relay', toHost))
+  host.emit('voice:audio', audioFrame(voice.voiceId, 2))
+  await host.emitWithAck('clock')
+  await back.socket.emitWithAck('clock')
+  assert.deepEqual(d.frames, [{ from: session.selfId, ...voice, length: 1280, first: 2 }])
+})
+
+test('Голос работает через HTTP polling, а лишние кадры отбрасываются без обрыва чата', async t => {
+  const { host, session, client, roomId } = await fixture(t)
+  const guest = await client('polling')
+  ok(await guest.emitWithAck('join', { roomId, name: 'Лев' }))
+  const a = listenVoice(host), b = listenVoice(guest)
+  const voice = ok(await host.emitWithAck('voice:join'))
+  const other = ok(await guest.emitWithAck('voice:join'))
+  ok(await guest.emitWithAck('voice:relay', { to: session.selfId, ...voice }))
+  ok(await host.emitWithAck('voice:mute', { muted: false }))
+  ok(await guest.emitWithAck('voice:mute', { muted: false }))
+  for (let i = 0; i < 6; i++) host.emit('voice:audio', audioFrame(voice.voiceId, i))
+  await host.emitWithAck('clock')
+  await guest.emitWithAck('clock')
+  assert.equal(b.frames.length, 6)
+  // Flush small batches so that this measures the sender limit independently
+  // of the listener's backpressure limit.
+  for (let batch = 0; batch < 6; batch++) {
+    for (let i = 0; i < 8; i++) guest.emit('voice:audio', audioFrame(other.voiceId, i))
+    await guest.emitWithAck('clock')
+    await host.emitWithAck('clock')
+  }
+  ok(await guest.emitWithAck('chat', { text: 'Чат работает' }))
+  await host.emitWithAck('clock')
+  assert.equal(a.frames.length, 40)
 })

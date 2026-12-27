@@ -42,7 +42,7 @@ export function relayTab(stream: MediaStream, watch: Watch, to: string, failed: 
       }
     }).catch(abort)
   }
-  recorder.start(300)
+  recorder.start(100)
   return stop
 }
 

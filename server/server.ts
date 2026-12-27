@@ -18,6 +18,9 @@ type Seat = {
   sent: number[]
   watch?: { attempt: string; relay: boolean; started: boolean }
   relayBudget?: { at: number; available: number; queued: number }
+  voicePeers?: Map<Seat, string> // Only relayed pairs, pinned to the other party's voiceId.
+  voiceQueued?: number
+  voiceSent?: number[]
   toggles?: number[]
 }
 type Timer = ReturnType<typeof setTimeout>
@@ -66,6 +69,26 @@ function allowPart(seat: Seat, size: number) {
   if (budget.available < cost || budget.queued + cost > relayBurst) return false
   budget.available -= cost
   budget.queued += cost
+  return true
+}
+
+function leaveVoice(seat: Seat) {
+  for (const peer of seat.voicePeers?.keys() ?? []) peer.voicePeers?.delete(seat)
+  seat.voicePeers = undefined
+  seat.voiceQueued = 0
+  seat.member.voiceId = null
+  seat.member.muted = true
+}
+
+// Mono PCM16 at 16 kHz, one 40 ms frame per packet. Allow some batching
+// over HTTP polling, but never let a single sender flood every listener.
+const voiceFrameBytes = 16_000 * 2 * 40 / 1000
+function allowVoiceFrame(seat: Seat) {
+  const now = performance.now()
+  const times = seat.voiceSent ??= []
+  while (times.length && now - times[0] >= 1000) times.shift()
+  if (times.length >= 40) return false
+  times.push(now)
   return true
 }
 
@@ -160,7 +183,9 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
   io.on('connection', socket => {
     let current: { room: State; token: string; seat: Seat } | undefined
     socket.conn.on('drain', () => {
-      if (current?.seat.socket === socket && current.seat.relayBudget) current.seat.relayBudget.queued = 0
+      if (current?.seat.socket !== socket) return
+      if (current.seat.relayBudget) current.seat.relayBudget.queued = 0
+      current.seat.voiceQueued = 0
     })
 
     function authorized(ack: unknown, hostOnly = false) {
@@ -218,9 +243,10 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
       const old = seat.socket
       if (seat.member.id === room.hostId) endStream(room)
       unsubscribe(room, seat)
+      leaveVoice(seat)
       if (seat.relayBudget) seat.relayBudget.queued = 0
       seat.socket = socket
-      seat.member = { ...seat.member, ready: false, duration: null, voiceId: null, muted: true }
+      seat.member = { ...seat.member, ready: false, duration: null }
       current = { room, token, seat }
       old?.emit('replaced')
       old?.disconnect(true)
@@ -244,6 +270,7 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
       current = undefined
       socket.leave(room.id)
       unsubscribe(room, seat)
+      leaveVoice(seat)
       seat.socket = undefined
       seat.lastSeen = Date.now()
       if (explicit) room.seats.delete(token)
@@ -507,8 +534,7 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
     socket.on('voice:leave', ack => {
       const ctx = authorized(ack)
       if (!ctx) return
-      ctx.seat.member.voiceId = null
-      ctx.seat.member.muted = true
+      leaveVoice(ctx.seat)
       publish(ctx.room)
       accept(ack)
     })
@@ -528,8 +554,44 @@ export function createWatchServer(options: { ttl?: number; grace?: number; iceSe
       if (!voiceId || !input?.voiceId || input.to === id) return
       const target = online(current.room).find(s =>
         s.member.id === input.to && s.member.voiceId === input.voiceId)
+      if (target && current.seat.voicePeers?.has(target)) return
       const data = target && readSignal(input.data)
       if (target && data) target.socket?.emit('voice:signal', { from: id, voiceId, data })
+    })
+    socket.on('voice:relay', (input, ack) => {
+      const ctx = authorized(ack)
+      if (!ctx) return
+      const seat = ctx.seat
+      const { id, voiceId } = seat.member
+      const peer = online(ctx.room).find(s => s.member.id === input?.to)
+      if (!voiceId || !peer?.socket || peer === seat || !peer.member.voiceId ||
+          peer.member.voiceId !== input.voiceId) return reject(ack, 'Собеседник недоступен.')
+      // Both sides may detect the ICE failure at once. Set up exactly one pair.
+      if (!seat.voicePeers?.has(peer)) {
+        seat.voicePeers ??= new Map()
+        peer.voicePeers ??= new Map()
+        seat.voicePeers.set(peer, peer.member.voiceId)
+        peer.voicePeers.set(seat, voiceId)
+        socket.emit('voice:relay', { from: peer.member.id, voiceId: peer.member.voiceId })
+        peer.socket.emit('voice:relay', { from: id, voiceId })
+      }
+      accept(ack)
+    })
+    socket.on('voice:audio', input => {
+      if (!current || current.seat.socket !== socket) return
+      const seat = current.seat
+      const { id, voiceId, muted } = seat.member
+      if (!voiceId || muted || voiceId !== input?.voiceId || !seat.voicePeers?.size ||
+          input.data?.byteLength !== voiceFrameBytes || !Buffer.isBuffer(input.data) || !allowVoiceFrame(seat)) return
+      for (const [peer, peerVoiceId] of seat.voicePeers) {
+        if (!peer.socket || peer.member.voiceId !== peerVoiceId || peer.voicePeers?.get(seat) !== voiceId) continue
+        // Avoid volatile emits: polling is writable only while a GET is pending.
+        // Bound each recipient's queue to about 400 ms even with five talkers.
+        const queued = peer.voiceQueued ?? 0
+        if (queued >= 10 * peer.voicePeers.size) continue
+        peer.voiceQueued = queued + 1
+        peer.socket.emit('voice:audio', { from: id, voiceId, data: input.data })
+      }
     })
   })
 

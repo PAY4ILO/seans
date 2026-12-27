@@ -46,6 +46,8 @@ export interface ClientEvents {
   'voice:leave': (ack: Ack) => void
   'voice:mute': (input: {muted: boolean}, ack: Ack) => void
   'voice:signal': (input: {to: string; voiceId: string; data: Signal}) => void
+  'voice:relay': (input: {to: string; voiceId: string}, ack: Ack) => void
+  'voice:audio': (input: {voiceId: string; data: ArrayBuffer}) => void
 }
 
 export interface ServerEvents {
@@ -58,6 +60,8 @@ export interface ServerEvents {
   room: (room: Room) => void
   message: (message: Message) => void
   'voice:signal': (input: {from: string; voiceId: string; data: Signal}) => void
+  'voice:relay': (input: {from: string; voiceId: string}) => void
+  'voice:audio': (input: {from: string; voiceId: string; data: ArrayBuffer}) => void
   replaced: () => void
 }
 export type Connection = Socket<ServerEvents, ClientEvents>
