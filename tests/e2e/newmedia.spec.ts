@@ -188,6 +188,147 @@ test('Трансляция вкладки со звуком, поздний зр
   } finally { await Promise.all([guest.close(), late.close()]) }
 })
 
+// Read the moving green bar from syntheticTab rather than accepting a playing
+// flag or an advancing clock on a black or frozen video.
+async function movingPicture(page: Page) {
+  const positions = new Set<number>()
+  await expect.poll(async () => {
+    const position = await page.evaluate(() => {
+      const video = document.querySelector('video')
+      if (!video?.videoWidth || video.paused || video.readyState < 2) return -1
+      const canvas = document.createElement('canvas')
+      canvas.width = 160
+      canvas.height = 1
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(video, 0, video.videoHeight / 2, video.videoWidth, 1, 0, 0, 160, 1)
+      const data = ctx.getImageData(0, 0, 160, 1).data
+      for (let x = 0; x < 160; x++) if (data[x * 4 + 1] > 170) return x
+      return -1
+    })
+    if (position >= 0) positions.add(position)
+    return positions.size
+  }, { timeout: 15_000, intervals: [100, 150, 200] }).toBeGreaterThan(2)
+}
+
+async function changeFit(page: Page, mode: 'contain' | 'cover' | 'fill') {
+  await page.locator('video').hover({ force: true })
+  await page.getByTestId('share-fit').click()
+  await page.getByTestId('fit-' + mode).click()
+  await expect(page.locator('video')).toHaveCSS('object-fit', mode)
+}
+
+async function openShareWindow(guest: Page) {
+  await guest.bringToFront()
+  await guest.locator('video').hover({ force: true })
+  const popup = guest.waitForEvent('popup', { timeout: 10_000 })
+  await guest.getByTestId('share-popout').click()
+  const screen = await popup
+  await expect(screen.locator('video')).toHaveJSProperty('muted', true)
+  await expect(guest.locator('video')).toHaveJSProperty('muted', false)
+  await movingPicture(screen)
+  return screen
+}
+
+test('Окно показа · масштаб, второй монитор, полный экран и переход на сервер', async ({ page: host, browser }) => {
+  test.setTimeout(120_000)
+  await syntheticTab(host, 'sound')
+  const guest = await browser.newPage()
+  try {
+    await enter(host, 'Оля', './')
+    await joinViewer(guest, 'Дима', host.url())
+    await host.getByTestId('share-tab').click()
+    await receiving(guest, true)
+    await changeFit(guest, 'cover')
+    await expect(host.locator('video')).toHaveCSS('object-fit', 'contain')
+    await changeFit(guest, 'contain')
+    const screen = await openShareWindow(guest)
+    for (const [width, height] of [[640, 740], [1160, 480]]) {
+      await screen.setViewportSize({ width, height })
+      await changeFit(screen, width < height ? 'cover' : 'fill')
+      await expect.poll(() => screen.locator('video').evaluate(video => {
+        const rect = video.getBoundingClientRect()
+        return Math.abs(rect.width - innerWidth) < 2 && Math.abs(rect.height - innerHeight) < 2
+      })).toBe(true)
+    }
+    await changeFit(screen, 'contain')
+    await screen.locator('video').dblclick()
+    await expect.poll(() => screen.evaluate(() => !!document.fullscreenElement)).toBe(true)
+    await screen.locator('video').dblclick()
+    await expect.poll(() => screen.evaluate(() => !!document.fullscreenElement)).toBe(false)
+    await screen.getByLabel('Громкость').fill('0.4')
+    await expect(guest.locator('video')).toHaveJSProperty('volume', 0.4)
+    await expect(host.locator('video')).toHaveJSProperty('volume', 1)
+    for (const fullscreen of [true, false]) {
+      await screen.locator('video').hover({ force: true })
+      await screen.getByTestId('share-fullscreen').click()
+      await expect.poll(() => screen.evaluate(() => !!document.fullscreenElement)).toBe(fullscreen)
+    }
+    await expect(host.getByTestId('members').locator('.member')).toHaveCount(2)
+    await screen.close()
+    await guest.bringToFront()
+    await movingPicture(guest)
+    const reopened = await openShareWindow(guest)
+    await guest.bringToFront()
+    await guest.getByTestId('via-server').click()
+    await expect.poll(async () => {
+      const start = guest.getByTestId('start-viewing')
+      if (await start.isVisible()) await start.click()
+      return guest.locator('video').evaluate((v: HTMLVideoElement) =>
+        v.src.startsWith('blob:') && !v.paused && v.currentTime > 0.3)
+    }, { timeout: 20_000 }).toBe(true)
+    await reopened.bringToFront()
+    await movingPicture(reopened)
+    await expect(reopened.locator('video')).toHaveJSProperty('muted', true)
+    await expect(host.getByTestId('members').locator('.member')).toHaveCount(2)
+    await host.getByTestId('share-stop').click()
+    await expect.poll(() => reopened.isClosed()).toBe(true)
+    await expect(guest.getByTestId('share-status')).toBeHidden()
+  } finally { await guest.close() }
+})
+
+test('Окно показа · блокировка всплывающих окон не прерывает показ в комнате', async ({ page: host, browser }) => {
+  await syntheticTab(host, 'sound')
+  const guest = await browser.newPage()
+  try {
+    await enter(host, 'Оля', './')
+    await joinViewer(guest, 'Дима', host.url())
+    await host.getByTestId('share-tab').click()
+    await receiving(guest, true)
+    await guest.evaluate(() => {
+      window.open = () => { document.documentElement.dataset.popupBlocked = 'true'; return null }
+    })
+    await guest.locator('video').hover({ force: true })
+    await guest.getByTestId('share-popout').click()
+    await expect(guest.locator('html')).toHaveAttribute('data-popup-blocked', 'true')
+    await movingPicture(guest)
+    await expect(host.getByTestId('members').locator('.member')).toHaveCount(2)
+    expect(guest.context().pages()).toHaveLength(1)
+    await host.getByTestId('share-stop').click()
+  } finally { await guest.close() }
+})
+
+test('Окно показа · на телефоне можно растянуть без отдельного окна', async ({ page: host, browser }) => {
+  await syntheticTab(host, 'sound')
+  const phone = await browser.newPage({
+    viewport: { width: 360, height: 720 }, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36',
+  })
+  try {
+    await enter(host, 'Марк', './')
+    await joinViewer(phone, 'Юля', host.url())
+    await host.getByTestId('share-tab').click()
+    await receiving(phone, true)
+    await expect(phone.getByTestId('share-popout')).toHaveCount(0)
+    await phone.locator('video').tap()
+    await phone.getByTestId('share-fit').tap()
+    await phone.getByTestId('fit-fill').tap()
+    await expect(phone.locator('video')).toHaveCSS('object-fit', 'fill')
+    await expect(host.locator('video')).toHaveCSS('object-fit', 'contain')
+    await expect.poll(() => phone.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(360)
+    await host.getByTestId('share-stop').click()
+  } finally { await phone.close() }
+})
+
 test('Отдельное подтверждение экрана со звуком и завершение показа', async ({ page: host, browser }) => {
   await syntheticTab(host, 'monitor')
   const guest = await browser.newPage()

@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Pause, Play, Square, Download, Maximize, Volume2, VolumeX } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { Pause, Play, Square, Download, PanelsTopLeft, Volume2, VolumeX } from 'lucide-react'
+import { LiveView, Mirror, useFit, useScreenWindow } from './LiveView'
+import { mobile } from './androidCapture'
 import type { Room, ServerEvents } from '../shared/protocol'
 import type { TabShare } from './useTabShare'
 import { Dialog, type Notice } from './common'
@@ -85,13 +88,16 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
   const [blocked,setBlocked]=useState(false)
   const [started,setStarted]=useState(false)
   const [muted,setMuted]=useState(false)
-  const [full,setFull]=useState(false)
+  const [volume,setVolume]=useState(1)
+  const view=useFit()
+  const {popup,show}=useScreenWindow(notify)
   const [busy,setBusy]=useState(false)
   const {stream,error,relayURL}=share
   useRemote(host&&!share.screen?stream?.getVideoTracks()[0]:undefined,media.id)
   const linked=media.kind==='screen'&&media.remote
   const playing=room.player.playing
   const start=()=>video.current?.play().then(()=>setBlocked(false)).catch(()=>setBlocked(true))
+  useEffect(()=>{if(video.current)video.current.volume=volume},[volume])
   useEffect(()=>{
     const el=video.current!
     let active=true
@@ -142,21 +148,32 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
     catch(e){notify((e as Error).message)}
     finally{setBusy(false)}
   }
+  const controls=<>
+    {linked&&<button className="icon" data-testid="tab-toggle" disabled={!allowed||busy} title={playing?'Пауза':'Воспроизвести'} onClick={toggle}>{playing?<Pause/>:<Play/>}</button>}
+    {!host&&<>
+      <button className="icon" title={muted?'Включить звук':'Выключить звук'} aria-label="Звук показа"
+        aria-pressed={!muted} onClick={()=>setMuted(!muted)}>{muted||!volume?<VolumeX/>:<Volume2/>}</button>
+      <input type="range" min="0" max="1" value={volume} step=".01" className="volume" aria-label="Громкость"
+        style={{'--progress': volume*100+'%'} as React.CSSProperties}
+        onChange={e=>{setVolume(Number(e.target.value));setMuted(false)}}/>
+    </>}
+  </>
+  const overlay=error?<div className="stage-overlay"><p>{error}</p><button className="secondary" data-testid="share-retry" onClick={share.retry}>Подключиться снова</button></div>
+    :blocked?<div className="stage-overlay"><button data-testid="start-viewing" className="primary" onClick={start}>Начать просмотр</button></div>
+    :!started&&!host?<div className="stage-overlay">{share.viaServer?'Подключаем видео через сервер…':'Подключаемся к трансляции…'}</div>:null
   return <>
-    <div className={'stage live'+(full?' fullscreen':'')} onKeyDown={e=>{if(e.key==='Escape')setFull(false)}}>
-      <video playsInline muted={host||muted} ref={video} onPlaying={()=>{setStarted(true);ready(true)}}
+    <LiveView {...view} controls={controls}>
+      <video playsInline muted={host||muted} ref={video} style={{objectFit:view.fit}} onPlaying={()=>{setStarted(true);ready(true)}}
         onError={()=>{if(relayURL)share.relayError()}} />
-      {error?<div className="stage-overlay"><p>{error}</p><button className="secondary" data-testid="share-retry" onClick={share.retry}>Подключиться снова</button></div>
-        :blocked?<div className="stage-overlay"><button data-testid="start-viewing" className="primary" onClick={start}>Начать просмотр</button></div>
-        :!started&&!host?<div className="stage-overlay">{share.viaServer?'Подключаем видео через сервер…':'Подключаемся к трансляции…'}</div>:null}
-      <div className="live-tools">
-        {linked&&<button className="icon" data-testid="tab-toggle" disabled={!allowed||busy} title={playing?'Пауза':'Воспроизвести'} onClick={toggle}>{playing?<Pause/>:<Play/>}</button>}
-        {!host&&<><button className="icon" title="Звук вкладки" onClick={()=>setMuted(!muted)}>{muted?<VolumeX/>:<Volume2/>}</button>
-        <input type="range" min="0" max="1" defaultValue="1" step=".01" className="volume" aria-label="Громкость" onChange={e=>{video.current!.volume=Number(e.target.value);setMuted(false);e.target.style.setProperty('--progress',Number(e.target.value)*100+'%')}}/></>}
-        <button className="icon" title={full?'Свернуть':'Во весь экран'} onClick={()=>setFull(!full)}><Maximize/></button>
-      </div>
-    </div>
-    <div className="media-bar"><div className="soft" data-testid="share-status">{share.status}{linked?' · '+(playing?'Идёт видео':'Пауза'):''}</div>
+      {overlay}
+    </LiveView>
+    {popup&&!popup.closed&&createPortal(<LiveView {...view} detached controls={controls}>
+      <Mirror source={video} stream={stream} relayURL={relayURL} fit={view.fit}/>
+      {overlay}
+    </LiveView>,popup.document.body)}
+    <div className="media-bar live-bar"><div className="soft" data-testid="share-status">{share.status}{linked?' · '+(playing?'Идёт видео':'Пауза'):''}</div>
+      {!host&&!mobile&&<button className="secondary" data-testid="share-popout" onClick={show} disabled={!started&&!popup}
+        title="Перетащите окно на второй монитор и дважды нажмите на видео"><PanelsTopLeft/>{popup?'Показать окно':'В отдельное окно'}</button>}
       {!host&&!share.viaServer&&<button className="positive" data-testid="via-server" onClick={share.useRelay}>Смотреть через сервер</button>}
       {!host&&relayURL&&<button className="positive" onClick={share.retry}>Попробовать напрямую</button>}
       {host&&<button className="danger" data-testid="share-stop" onClick={share.stop}><Square size={16}/>Завершить показ</button>}</div>
