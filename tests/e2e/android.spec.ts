@@ -53,7 +53,7 @@ test('Android WebView · показ экрана со звуком и завер
   test.setTimeout(180000)
   const phone = await browser.newPage({
     baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
-    userAgent: 'Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 SeansAndroid/1.2',
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 SeansAndroid/2.0',
   })
   try {
     await enter(phone, './', 'Лена')

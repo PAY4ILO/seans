@@ -6,7 +6,7 @@ export function extensionZip(){
   for(const name of ['manifest.json','bridge.js','trust.js','worker.js','popup.html','popup.js','popup.css','player.js']){
     files[name]=readFileSync(new URL('../extension/'+name,import.meta.url))
   }
-  const site=process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL
+  const site=process.env.PUBLIC_ORIGIN
   const manifest=JSON.parse(new TextDecoder().decode(files['manifest.json']))
   for (const address of [site, process.env.PAGES_URL]) {
     if(!address) continue

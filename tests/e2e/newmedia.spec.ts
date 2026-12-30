@@ -170,11 +170,11 @@ test('Трансляция вкладки со звуком, поздний зр
       return guest.locator('video').evaluate((v: HTMLVideoElement) =>
         v.src.startsWith('blob:') && v.currentTime > 0.3 && !v.paused)
     }, { timeout: 15_000 }).toBe(true)
-    await expect(host.getByTestId('share-status')).toContainText('Через сервер: 1')
+    await expect(host.getByTestId('share-status')).toContainText('Через узел комнаты: 1')
     await receiving(late, true)
     await guest.getByRole('button', { name: 'Попробовать напрямую' }).click()
     await receiving(guest, true)
-    await expect(host.getByTestId('share-status')).not.toContainText('Через сервер')
+    await expect(host.getByTestId('share-status')).not.toContainText('Через узел комнаты')
     await host.getByTestId('share-stop').click()
     await expect.poll(() => host.evaluate(() =>
       (window as unknown as Instrumented).capture.tracks.map(t => t.readyState),
@@ -229,7 +229,7 @@ async function openShareWindow(guest: Page) {
   return screen
 }
 
-test('Окно показа · масштаб, второй монитор, полный экран и переход на сервер', async ({ page: host, browser }) => {
+test('Окно показа · масштаб, второй монитор, полный экран и переход на узел комнаты', async ({ page: host, browser }) => {
   test.setTimeout(120_000)
   await syntheticTab(host, 'sound')
   const guest = await browser.newPage()
@@ -388,7 +388,7 @@ for (const [mode, reason] of [
   ['sound', 'нет WebRTC у зрителя, вкладка со звуком'],
   ['silent', 'ICE не устанавливает связь, вкладка без звука'],
 ] as const) {
-  test('Автоматический показ через сервер · ' + reason, async ({ page: host, browser }) => {
+  test('Автоматический показ через узел комнаты · ' + reason, async ({ page: host, browser }) => {
     await syntheticTab(host, mode)
     const guest = await browser.newPage()
     try {

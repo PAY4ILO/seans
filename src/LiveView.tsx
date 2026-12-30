@@ -1,6 +1,54 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Check, Crop, Expand, Maximize, Minimize, RectangleHorizontal, Shrink, X } from 'lucide-react'
 import type { Notice } from './common'
+import { androidApp, androidPip } from './androidCapture'
+
+const windowsApp = navigator.userAgent.includes('SeansWindows/')
+function nativePip() {
+  if (androidApp) return androidPip()
+  const bridge = (window as Window & { chrome?: { webview?: { postMessage: (command: string) => void } } }).chrome?.webview
+  bridge?.postMessage('pip:video')
+}
+
+export function useFloatView(video: RefObject<HTMLVideoElement | null>, notify: Notice) {
+  const [floating, setFloating] = useState(false)
+  const native = windowsApp || androidApp
+  const supported = native || document.pictureInPictureEnabled
+  useEffect(() => {
+    const el = video.current
+    let active = false
+    function sync() { setFloating(document.pictureInPictureElement === el) }
+    function changed(e: Event) {
+      active = (e as CustomEvent).detail === true
+      document.body.classList.toggle('native-pip', active)
+      setFloating(active)
+    }
+    function escape(e: KeyboardEvent) {
+      if (active && windowsApp && e.key === 'Escape') nativePip()
+    }
+    window.addEventListener('keydown', escape)
+    window.addEventListener('seans:pip', changed)
+    el?.addEventListener('enterpictureinpicture', sync)
+    el?.addEventListener('leavepictureinpicture', sync)
+    return () => {
+      window.removeEventListener('keydown', escape)
+      window.removeEventListener('seans:pip', changed)
+      el?.removeEventListener('enterpictureinpicture', sync)
+      el?.removeEventListener('leavepictureinpicture', sync)
+      document.body.classList.remove('native-pip')
+      if (active && windowsApp) nativePip()
+      if (el && document.pictureInPictureElement === el) void document.exitPictureInPicture().catch(() => {})
+    }
+  }, [video])
+  async function toggle() {
+    if (native) return nativePip()
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture()
+      else await video.current?.requestPictureInPicture()
+    } catch { notify('Браузер не разрешил режим «Картинка в картинке».') }
+  }
+  return { supported, floating, toggle }
+}
 
 const fits = [
   { value: 'contain', label: 'Вписать', hint: 'Кадр целиком', Icon: Shrink },

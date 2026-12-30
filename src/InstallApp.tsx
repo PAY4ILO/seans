@@ -1,3 +1,4 @@
+import { packaged } from './routes'
 import { useEffect, useState } from 'react'
 import { Download } from 'lucide-react'
 import { Dialog } from './common'
@@ -8,7 +9,7 @@ interface InstallPrompt extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
 }
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
+if (!packaged && import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register(import.meta.env.BASE_URL + 'sw.js').catch(() => {
     // Private browsing may disable service workers. The site still works online.
   })
@@ -71,7 +72,7 @@ export function InstallApp() {
     } catch { setDialog(true) }
   }
 
-  if (installed || androidApp) return null
+  if (installed || androidApp || packaged) return null
   return <>
     <button className="help-button install-app" data-testid="install-app" onClick={()=>setDialog(true)}
       aria-label="Установить приложение">
@@ -79,11 +80,11 @@ export function InstallApp() {
     </button>
     {dialog && <Dialog title="Установить «Сеанс»" close={() => setDialog(false)}>
       {!ios && <>
-        <p>Откройте сеанс в отдельном окне и показывайте экран со звуком. Для просмотра и общения нужен интернет.</p>
+        <p>В приложениях для Windows и Android интерфейс уже встроен. Для просмотра и общения нужен интернет.</p>
         {(!android && /Windows/.test(navigator.userAgent)) &&
           <a data-testid="windows-download" className="primary full zip" href={windowsDownload}><Download/>Скачать для Windows</a>}
         <a data-testid="android-download" className={(android?'primary':'secondary')+' full zip'} href={androidDownload}><Download/>Android 10+ · APK</a>
-        <p>{android?'Подтвердите установку APK в Android. Защищённые приложения могут запрещать захват.':'Для Windows нужен Microsoft Edge. Файл запуска не подписан сертификатом издателя.'}</p>
+        <p>{android?'Подтвердите установку APK в Android. Защищённые приложения могут запрещать захват.':'Windows 10/11 x64 · требуется WebView2. У EXE нет подписи издателя.'}</p>
       </>}
       <h3>Веб-приложение</h3>
       {prompt ? <button className="secondary full" onClick={install}>Установить через браузер</button> : <InstallSteps />}

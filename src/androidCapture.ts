@@ -3,8 +3,8 @@
 export const androidApp = navigator.userAgent.includes('SeansAndroid/')
 export const mobile = androidApp || /Android|iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-export const androidDownload = 'https://github.com/PAY4ILO/seans/releases/download/v1.2.0/Seans.apk'
-export const windowsDownload = 'https://github.com/PAY4ILO/seans/releases/download/v1.2.0/Seans-Windows.exe'
+export const androidDownload = 'https://github.com/PAY4ILO/seans/releases/latest/download/Seans.apk'
+export const windowsDownload = 'https://github.com/PAY4ILO/seans/releases/latest/download/Seans-Windows.exe'
 let port: MessagePort | undefined
 let stop: (() => void) | undefined
 
@@ -15,8 +15,10 @@ if (androidApp) window.addEventListener('message', event => {
 })
 
 export function stopAndroid() { stop?.() }
+export function voiceActive(active: boolean) { port?.postMessage(active ? 'voice:start' : 'voice:stop') }
+export function androidPip() { port?.postMessage('pip:video') }
 
-export async function captureAndroid(): Promise<MediaStream> {
+export async function captureAndroid(height: number, fps: number): Promise<MediaStream> {
   const channel = port
   if (!channel) throw Error('Связь с приложением ещё не готова. Повторите через несколько секунд.')
   stopAndroid()
@@ -55,7 +57,7 @@ export async function captureAndroid(): Promise<MediaStream> {
       draw.drawImage(image, 0, 0)
       if (!capture) {
         try {
-          capture = canvas.captureStream(18)
+          capture = canvas.captureStream(fps)
           if (audio) capture.addTrack(destination.stream.getAudioTracks()[0])
           clearTimeout(timer)
           resolve(capture)
@@ -91,6 +93,7 @@ export async function captureAndroid(): Promise<MediaStream> {
         next += b.duration
       }
     }
+    channel.postMessage('quality:' + height + ':' + fps)
     channel.postMessage('start')
   })
 }

@@ -1,12 +1,11 @@
-// Verify the production URLs, or set both URLs to local replicas to test before deployment.
+// Run against GitHub Pages with an isolated emulator of the bundled client.
 import { chromium, expect } from '@playwright/test'
 import { test } from 'node:test'
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 
 const pages = process.env.PAGES_URL || 'https://pay4ilo.github.io/seans/'
-const server = process.env.ROOM_SERVER
-if (!server) throw Error('Укажите ROOM_SERVER')
-
+const app = 'https://seans.invalid'
 test('Одна комната на двух доменах', { timeout: 170000 }, async t => {
   const browser = await chromium.launch({
     channel: process.platform === 'win32' ? 'msedge' : undefined,
@@ -19,7 +18,7 @@ test('Одна комната на двух доменах', { timeout: 170000 }
   for (const page of [host,guest]) {
     page.on('pageerror', e => pageErrors.push(e.message))
     page.on('request', req => {
-      if (req.url().includes('/socket.io/')) expect(new URL(req.url()).origin).toBe(new URL(server).origin)
+      if (req.url().includes('/socket.io/')) pageErrors.push('Unexpected server connection')
     })
   }
   async function enter(page, url, nickname) {
@@ -34,7 +33,12 @@ test('Одна комната на двух доменах', { timeout: 170000 }
   await host.context().grantPermissions(['clipboard-write','clipboard-read'])
   await host.getByTestId('invite').click()
   await expect.poll(()=>host.evaluate(()=>navigator.clipboard.readText())).toBe(host.url())
-  await enter(guest,new URL('/room/'+id,server).href,'Вега')
+  await guest.route(app+'/**',route=>{
+    const path = new URL(route.request().url()).pathname
+    const asset = join('dist-app', path==='/'?'index.html':path)
+    return existsSync(asset) ? route.fulfill({path:asset}) : route.abort()
+  })
+  await enter(guest,app+'/?room='+id,'Вега')
   await expect(host.getByTestId('members')).toContainText('Вега')
   await guest.getByTestId('chat-input').fill('Можно начинать')
   await guest.getByTestId('chat-input').press('Enter')
@@ -64,12 +68,11 @@ test('Одна комната на двух доменах', { timeout: 170000 }
   await expect.poll(()=>late.locator('video').evaluate(v=>v.currentTime)).toBeGreaterThan(36)
   for(const page of [host,guest])await page.getByTestId('voice-join').click()
   for(const page of [host,guest])await expect(page.getByTestId('voice-status')).toContainText('На связи',{timeout:20000})
-  await host.reload()
-  await expect(host.getByTestId('permissions')).toBeVisible({timeout:15000})
-  await expect(host.getByRole('log')).toContainText('Можно начинать')
+  await guest.getByRole('button',{name:'Выйти из комнаты'}).click()
+  await guest.locator('dialog .danger').click()
+  await expect(host.getByTestId('members')).not.toContainText('Вега')
   await host.getByRole('button',{name:'Выйти из комнаты'}).click()
   await host.locator('dialog .danger').click()
   await expect(host).toHaveURL(pages)
-  await expect(guest.getByTestId('permissions')).toBeVisible()
   expect(pageErrors).toEqual([])
 })

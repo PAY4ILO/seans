@@ -1,0 +1,139 @@
+.room-nav .brand, .room-nav .connection { flex-shrink: 0 }
+.room-nav .room-title {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+  font-size: 15px; font-weight: 750; color: #e4ebfa;
+}
+.room-title svg { width: 15px; height: 15px; color: var(--mint) }
+.room-nav .connection { white-space: nowrap }
+.room-nav .exit { padding-inline: 4px }
+
+.programme { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.programme > button {
+  height: 39px; padding: 0 12px; gap: 7px; background: #192132; border-radius: 11px;
+  border: 1px solid var(--border); color: #e9efff; font-size: 13px;
+}
+.programme > button svg { width: 18px; height: 18px }
+.programme .queue-button svg { color: var(--mint) }
+.queue-button b {
+  min-width: 20px; border-radius: 6px; padding: 2px 5px; font-weight: 750;
+  font-size: 11px; font-variant-numeric: tabular-nums; background: #ffffff14;
+}
+.programme .confirm-ready { color: #ffda92; background: #fbd07a12; border-color: #fbd07a33 }
+.programme .confirm-ready[aria-pressed=true], .programme > button:not(:disabled):hover {
+  color: var(--mint); background: #65f1d119; border-color: #65f1d145;
+}
+.waiting-for { color: #c1cade; font-size: 13px; overflow-wrap: anywhere; padding-left: 3px }
+
+/* The chat emoji picker is a popover. Movie reactions always stay in the toolbar. */
+.programme .reactions {
+  position: static; display: flex; flex-wrap: nowrap; margin-left: auto; padding: 2px; gap: 2px;
+  background: #ffffff06; box-shadow: none; border-radius: 12px; border: 1px solid #ffffff0c;
+}
+.programme .reactions button {
+  display: grid; place-items: center; flex: 1 1 auto; min-width: 0; line-height: 1;
+  height: 33px; width: clamp(31px,2.85vw,42px); font-size: 19px; padding: 0; border-radius: 8px;
+}
+.programme .reactions button:not(:disabled):hover { background: #ffffff12; transform: translateY(-2px) }
+.programme .reactions button:not(:disabled):active { transform: scale(1.12) }
+.reaction-layer {
+  position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden;
+  container-type: size; user-select: none;
+}
+.reaction-layer span {
+  position: absolute; top: 78%; line-height: 1; font-size: clamp(24px,4cqw,52px);
+  filter: drop-shadow(0 3px 6px #0006);
+  animation: float-reaction 2.3s ease-out both;
+}
+@keyframes float-reaction {
+  0% { opacity: 0; transform: translate(-50%,0) scale(.65) }
+  13% { opacity: 1; transform: translate(-32%,-10cqh) scale(1.08) }
+  61% { opacity: 1; transform: translate(-70%,-42cqh) scale(1) }
+  100% { opacity: 0; transform: translate(-50%,-66cqh) scale(.9) }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reaction-layer span { animation: none; top: 25%; transform: translateX(-50%) }
+}
+
+.queue-add, .queue-item { display: flex; align-items: center; gap: 8px }
+.queue-add .tinted { width: 46px; height: 46px; padding: 0 }
+.queue-list {
+  display: grid; gap: 6px; max-height: min(38dvh,340px); margin: 16px 0; overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #ffffff28 transparent;
+}
+.queue-list > .soft {
+  text-align: center; padding: 22px 12px; border: 1px dashed #ffffff24; border-radius: 12px;
+}
+.queue-item { min-width: 0; padding: 7px 6px 7px 12px; font-size: 13px; background: #101625; border-radius: 11px }
+.queue-item > span { min-width: 17px; color: var(--muted); font-variant-numeric: tabular-nums }
+.queue-item > strong { flex: 1; text-align: left }
+.queue-item:first-child > span { color: var(--mint) }
+.queue-item button { height: 34px; min-width: 32px; color: #c3cee3; border-radius: 8px; gap: 6px }
+.queue-item button[aria-pressed] { padding: 0 10px; background: #ffffff0b }
+.queue-item button[aria-pressed=true], .queue-item button[aria-pressed]:not(:disabled):hover { color: var(--mint); background: #65f1d119 }
+.queue-item button:not([aria-pressed]):not(:disabled):hover { color: #ff969e; background: #ff767616 }
+.queue-item svg { width: 16px; height: 16px }
+.queue-item button:focus-visible { outline-offset: 0 }
+.queue-list + .grant { margin-bottom: 16px; cursor: pointer; font-size: 14px; line-height: 1.45 }
+
+@media (min-width: 781px) {
+  .watch-layout .screen-column {
+    gap: clamp(10px,1.5dvh,16px);
+    height: max(540px,calc(100dvh - var(--header) - var(--gap)));
+  }
+  .watch-layout .screen-column > :not(.stage) { flex-shrink: 0 }
+  .watch-layout .screen-column > .stage:not(.fullscreen, :fullscreen) {
+    flex: 1 0 225px; min-height: 225px; max-height: none; aspect-ratio: auto;
+  }
+  .watch-layout .screen-column > .stage:has(.stage-empty):not(.fullscreen, :fullscreen) { flex-basis: 295px }
+  .watch-layout aside { height: max(540px,calc(100dvh - var(--header) - var(--gap))) }
+}
+@media (min-width: 781px) and (max-height: 810px) {
+  .watch { --header: 68px; --gap: 15px }
+  .screen-column .voice { padding-block: 11px }
+  .screen-column .voice-options { margin-top: 8px }
+  .screen-column .voice-options button { min-height: 28px }
+  .screen-column .stage-empty { gap: 9px }
+  .screen-column .stage-empty .projector { height: 54px; width: 54px; border-radius: 17px }
+  .screen-column .stage-empty .projector svg { height: 26px; width: 26px }
+}
+@media (min-width: 781px) and (max-width: 1050px) {
+  .watch-layout .stage-empty .sources { gap: 6px }
+  .watch-layout .stage-empty .sources button { padding-inline: 10px; font-size: 12px; min-height: 40px; gap: 5px }
+  .watch-layout .stage-empty .sources button svg { width: 16px }
+  .watch-layout .stage-empty { padding: 12px; gap: 7px }
+  .watch-layout .media-actions { flex-wrap: wrap; justify-content: flex-end }
+  .programme .reactions button { width: 28px; font-size: 17px }
+  .room-nav { gap: 15px }
+}
+@media (max-width: 780px) {
+  .watch .watch-layout { height: auto; min-height: calc(100dvh - var(--header)); padding-bottom: 20px }
+  .watch .watch-layout aside { min-height: 357px; flex: 1 0 357px }
+  .watch .watch-layout .members { max-height: 174px; padding-bottom: 12px }
+  .room-nav .room-title { font-size: 14px }
+  .programme .reactions button { width: 34px }
+}
+@media (max-width: 570px) {
+  .watch .screen-column { gap: 10px }
+  .room-nav .tinted span { display: none }
+  .room-nav .tinted { padding: 0 11px }
+  .watch .room-nav .tinted svg { display: block }
+  .room-nav .exit { padding: 0 6px }
+  .room-nav .room-title { gap: 5px; font-size: 13px }
+  .programme { justify-content: space-between; gap: 7px }
+  .programme > button { flex: 1 0 auto; height: 36px; padding: 0 10px; font-size: 12px }
+  .programme .reactions { width: 100%; margin-left: 0 }
+  .programme .reactions button { height: 35px }
+  .waiting-for { font-size: 12px }
+  .queue-add input { font-size: 16px }
+  .queue-item { padding-left: 8px; gap: 5px }
+  .queue-item button[aria-pressed] { padding: 0 7px }
+}
+@media (pointer: coarse) {
+  .voice-options:has([data-testid="voice-ptt"][aria-pressed=false]) span { display: none }
+}
+@media (max-width: 365px) {
+  .room-nav .brand { font-size: 0 }
+  .room-nav .brand img { width: 28px; height: 26px }
+  .programme > button { padding: 0 7px; gap: 5px }
+  .programme .reactions button { font-size: 17px }
+}

@@ -329,3 +329,12 @@ aside {
   .control-line { gap: 1px }
   .stage-empty { gap: 5px }
 }
+
+.native-pip .screen-column .stage:not(.live) {
+  position:fixed; inset:0; z-index:99; width:100vw; height:100dvh;
+  max-height:none; min-height:0; border-radius:0
+}
+@media(max-width:415px) {
+  .control-line:has(.film-pip) .volume { display:none }
+  .control-line:has(.film-pip) .time { font-size:10px }
+}

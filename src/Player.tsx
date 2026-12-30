@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { TabShare } from './useTabShare'
-import { androidApp, androidDownload, mobile } from './androidCapture'
-import { Dialog } from './common'
-import { Monitor } from 'lucide-react'
-import { MonitorUp, AlertCircle, Captions, Check, Clapperboard, FileVideo, FolderOpen, LoaderCircle,
+import { useFloatView } from './LiveView'
+import { desktop } from './routes'
+import { mobile } from './androidCapture'
+import { ShareButtons, ShareSettings } from './Screen'
+import { ReactionLayer } from './Reactions'
+import { PictureInPicture2, AlertCircle, Captions, Check, Clapperboard, FileVideo, FolderOpen, LoaderCircle,
   Maximize, Minimize, Pause, Play, Plus, RefreshCw, Replace, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react'
 import type { Action, Media, Room } from '../shared/protocol'
 import { request, socket } from './connection'
@@ -11,14 +13,13 @@ import { timeLabel, type Notice } from './common'
 import { formats, SourceDialog, fileLength } from './SourceDialog'
 import { usePlayback } from './usePlayback'
 
-type Props = { room: Room; host: boolean; connected: boolean; notify: Notice; allowed:boolean; share:TabShare }
+type Props = { room: Room; host: boolean; connected: boolean; notify: Notice; allowed:boolean; canSeek:boolean; share:TabShare }
 const fill = (percent: number) => ({ '--progress': percent + '%' } as CSSProperties)
 
-export function Player({ room, host, connected, notify, allowed, share }: Props) {
+export function Player({ room, host, connected, notify, allowed, canSeek, share }: Props) {
   const { player } = room
   const { media, playing } = player
   const [dialog, setDialog] = useState(false)
-  const [chooseScreen, setChooseScreen] = useState(false)
   const [copy, setCopy] = useState<{ id: string; file: File } | null>(null)
   const [volume, setVolume] = useState(0.8)
   const [muted, setMuted] = useState(false)
@@ -30,6 +31,7 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
   const [idle, setIdle] = useState(false)
   const stage = useRef<HTMLDivElement>(null)
   const video = useRef<HTMLVideoElement>(null)
+  const popup = useFloatView(video, notify)
   const fileInput = useRef<HTMLInputElement>(null)
   const vtt = useRef<HTMLInputElement>(null)
   const cursorTimer = useRef<number>(0)
@@ -58,7 +60,7 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
     } catch (e) { if (!ctl.signal.aborted) notify((e as Error).message) }
   }
   function command(action: 'play' | 'pause' | 'seek', time = 0) {
-    if (!control || !media || !socket.connected || (action==='seek'&&!host)) return
+    if (!ready || !media || !socket.connected || (action === 'seek' ? !canSeek : !allowed)) return
     const input: Action = action === 'seek'
       ? { mediaId: media.id, action, position: Math.max(0, Math.min(time, reference)) }
       : { mediaId: media.id, action }
@@ -134,8 +136,8 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
       if (!media || e.altKey || e.ctrlKey || e.metaKey || e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLButtonElement || document.querySelector('dialog[open]')) return
       if (e.code === 'Space' && (control || blocked)) playPause()
-      else if (e.key === 'ArrowLeft' && control) command('seek', position - 10)
-      else if (e.key === 'ArrowRight' && control) command('seek', position + 10)
+      else if (e.key === 'ArrowLeft' && ready && canSeek) command('seek', position - 10)
+      else if (e.key === 'ArrowRight' && ready && canSeek) command('seek', position + 10)
       else if (e.code === 'KeyF') void expand()
       else return
       activity()
@@ -150,14 +152,7 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
   const openCopy = () => fileInput.current?.click()
   const add = <button data-testid="add-video" disabled={!connected} className={media ? 'secondary' : 'primary'}
     onClick={() => setDialog(true)}>{media ? <Replace /> : <Plus />}{media ? 'Сменить видео' : 'Добавить видео'}</button>
-  const cast = <>
-    {!mobile && <button data-testid="share-tab" className="secondary" disabled={!connected||share.pending}
-      title="Включите звук вкладки. Если прямая связь недоступна, показ пойдёт через сервер без записи." onClick={share.start}>
-      <MonitorUp/><span>{share.pending&&!share.screen?'Выберите вкладку…':'Показать вкладку'}</span></button>}
-    {(!mobile || androidApp || /Android/.test(navigator.userAgent)) && <button data-testid="share-screen" className="secondary"
-      disabled={!connected||share.pending} title="Показать экран или окно" onClick={()=>setChooseScreen(true)}>
-      <Monitor/><span>{mobile?'Показать экран':'Экран'}</span></button>}
-  </>
+  const cast = share.canShare && <ShareButtons share={share} connected={connected}/>
   const catchUp = <button className="secondary" data-testid="catch-up" disabled={!ready}
     title="Перейти к текущей позиции комнаты" onClick={() => {
       align(true)
@@ -166,7 +161,8 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
   return <>
     <div className={'stage' + (fullscreen ? ' fullscreen' : '') + (hide ? ' idle' : '')}
       ref={stage} onPointerMove={activity} onPointerDown={activity} onFocus={activity}>
-      <video ref={video} preload="auto" playsInline disablePictureInPicture disableRemotePlayback
+      <ReactionLayer />
+      <video ref={video} preload="auto" playsInline disableRemotePlayback
         onTimeUpdate={e => setPosition(e.currentTarget.currentTime)}
         onClick={e => {
           if (subMenu) setSubMenu(false)
@@ -183,9 +179,9 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
       {!media ? <div className="stage-empty">
         <div className="projector"><Clapperboard /></div>
         <h2>{host ? 'Что посмотрим?' : 'Ждём видео'}</h2>
-        <p>{host ? (mobile ? 'Добавьте ссылку на видео или выберите файл на телефоне.' : 'Добавьте видео или покажите вкладку, окно или весь экран.') :
+        <p>{host ? (mobile ? 'Добавьте ссылку на видео или выберите файл на телефоне.' : desktop ? 'Добавьте видео или покажите окно или весь экран.' : 'Добавьте видео или покажите вкладку, окно или весь экран.') :
           hostName ? 'Ведущий ' + hostName + ' скоро добавит видео.' : 'Ждём возвращения ведущего.'}</p>
-        {host && <div className="sources">{add}{cast}</div>}
+        {(host || share.canShare) && <div className="sources">{host && add}{cast}</div>}
       </div> : needFile ? <div className="stage-empty">
         <div className="projector"><FileVideo /></div><h2>У каждого своя копия</h2>
         <p>Откройте у себя файл «{media.name}» · {timeLabel(reference)}</p>
@@ -201,7 +197,7 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
         </button>}
       {media && !needFile && !error && <div className="controls">
         <input className="seek" type="range" data-testid="seek" aria-label="Позиция просмотра" min="0" max={max}
-          step="0.05" value={time} style={fill(time * 100 / max)} disabled={!control||!host}
+          step="0.05" value={time} style={fill(time * 100 / max)} disabled={!ready || !canSeek}
           onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); setScrub(time) }}
           onPointerUp={e => { command('seek', Number(e.currentTarget.value)); setScrub(null) }}
           onPointerCancel={() => setScrub(null)}
@@ -219,6 +215,8 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
             onChange={e => {setVolume(Number(e.target.value)); setMuted(false)}} />
           <span className="time">{timeLabel(time)} <span>/ {timeLabel(reference)}</span></span>
           {fullscreen && <button className="icon" title="Догнать" onClick={() => align(true)}><TimerReset /></button>}
+          {popup.supported && ready && !fullscreen && <button className="icon film-pip" onClick={()=>void popup.toggle()}
+            title={popup.floating ? 'Вернуть в комнату' : 'Поверх окон'}><PictureInPicture2/></button>}
           <button className={'icon' + (caption ? ' active' : '')} title="Субтитры" onClick={() => setSubMenu(!subMenu)}><Captions /></button>
           <button className="icon" title={fullscreen ? 'Свернуть' : 'Во весь экран'} onClick={expand}>
             {fullscreen ? <Minimize /> : <Maximize />}
@@ -249,7 +247,7 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
       <div className="media-actions">
         {media.kind === 'local' && !needFile && <button className="secondary" title="Выбрать другую копию на этом устройстве" onClick={openCopy}><FolderOpen /><span>Моя копия</span></button>}
         {catchUp}
-        {host && cast}
+        {cast}
         {host && add}
       </div>
     </div>}
@@ -257,18 +255,6 @@ export function Player({ room, host, connected, notify, allowed, share }: Props)
       <AlertCircle /><span>Длительность отличается больше чем на 2 секунды у {mismatched.map(m => m.name + ' (' + timeLabel(m.duration!) + ')').join(', ')}. Проверьте копии файла.</span>
     </div>}
     {dialog && <SourceDialog close={() => setDialog(false)} onSource={onSource} />}
-    {chooseScreen && host && <Dialog title="Показать экран" close={()=>setChooseScreen(false)}>
-      {mobile && !androidApp ? <>
-        <p>Для показа экрана телефона откройте комнату в приложении «Сеанс» для Android 10 или новее. В браузере телефона можно смотреть и общаться.</p>
-        <a className="primary full zip" href={androidDownload}>Скачать APK для Android</a>
-      </> : <>
-        <p>{androidApp ? 'Подтвердите показ в системном окне Android. Приложения могут запрещать передачу звука или изображения.' :
-          'Выберите окно или весь экран. Для звука на Windows выберите весь экран и включите передачу системного аудио.'}</p>
-        <p>Зрители могут увидеть уведомления и услышать другие приложения. Закройте всё личное. Если прямая связь недоступна, показ пойдёт через сервер без записи.</p>
-        <button data-testid="confirm-screen" className="primary full" onClick={()=>{setChooseScreen(false);void share.startScreen()}}>
-          <Monitor/>Выбрать экран
-        </button>
-      </>}
-    </Dialog>}
+    {share.canShare && <ShareSettings share={share}/>}
   </>
 }

@@ -1,4 +1,4 @@
-package ru.seans.watch;
+package ru.seans.watch2;
 
 import android.app.*;
 import android.content.Intent;
@@ -16,6 +16,14 @@ import java.nio.ByteBuffer;
 // go only to the activity's private channel. No file or recording is created.
 public final class Projection extends Service {
     static volatile MainActivity sink;
+    private static int requestedWidth=1280, requestedFps=30;
+    static void configure(String input) {
+        if (!input.matches("quality:(480|720|1080):(30|60)")) return;
+        String[] parts=input.split(":");
+        requestedWidth=parts[1].equals("480")?854:parts[1].equals("1080")?1920:1280;
+        requestedFps=Integer.parseInt(parts[2]);
+    }
+    private int maxWidth, frameInterval;
     private static volatile long awaiting;
     static void received() { awaiting=0; }
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -29,6 +37,10 @@ public final class Projection extends Service {
     private volatile boolean active;
     private MainActivity owner;
     private long last;
+    // Owned by the frame worker. Reuse the large buffers between frames.
+    private Bitmap bitmap;
+    private ByteBuffer packed;
+    private final ByteArrayOutputStream jpeg=new ByteArrayOutputStream();
     private final MediaProjection.Callback callback=new MediaProjection.Callback() {
         @Override public void onStop() { stopSelf(); }
         @Override public void onCapturedContentResize(int w,int h) {
@@ -43,6 +55,8 @@ public final class Projection extends Service {
         }
         if (active) return START_NOT_STICKY;
         owner=sink;
+        maxWidth=requestedWidth;
+        frameInterval=1000/requestedFps;
         NotificationManager notifications=getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel("screen","Показ экрана",NotificationManager.IMPORTANCE_LOW));
         PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,Projection.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);
@@ -73,7 +87,7 @@ public final class Projection extends Service {
     }
 
     private void resize(int width,int height) {
-        float scale=Math.min(1f, 960f/Math.max(width,height));
+        float scale=Math.min(1f, (float)maxWidth/Math.max(width,height));
         int w=Math.max(2,Math.round(width*scale/2)*2), h=Math.max(2,Math.round(height*scale/2)*2);
         if (images!=null && images.getWidth()==w && images.getHeight()==h) return;
         ImageReader old=images;
@@ -93,17 +107,22 @@ public final class Projection extends Service {
         if (!active) return;
         try (Image image=reader.acquireLatestImage()) {
             long now=SystemClock.elapsedRealtime();
-            if (image==null || now-last<58 || (awaiting>0 && now-awaiting<1000)) return;
+            if (image==null || now-last<frameInterval || (awaiting>0 && now-awaiting<1000)) return;
             last=now;
             Image.Plane plane=image.getPlanes()[0];
             int width=image.getWidth(),height=image.getHeight();
             int stride=plane.getRowStride(),pixel=plane.getPixelStride();
             if (pixel!=4) return;
             ByteBuffer src=plane.getBuffer();
-            Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+            if(bitmap==null || bitmap.getWidth()!=width || bitmap.getHeight()!=height) {
+                if(bitmap!=null)bitmap.recycle();
+                bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+                packed=null;
+            }
             if (stride==width*pixel) bitmap.copyPixelsFromBuffer(src);
             else {
-                ByteBuffer packed=ByteBuffer.allocate(width*height*pixel);
+                if(packed==null)packed=ByteBuffer.allocate(width*height*pixel);
+                packed.clear();
                 for(int y=0;y<height;y++) {
                     src.limit(y*stride+width*pixel);
                     src.position(y*stride);
@@ -112,11 +131,10 @@ public final class Projection extends Service {
                 packed.flip();
                 bitmap.copyPixelsFromBuffer(packed);
             }
-            ByteArrayOutputStream out=new ByteArrayOutputStream();
-            bitmap.compress(Bitmap.CompressFormat.JPEG,74,out);
-            bitmap.recycle();
+            jpeg.reset();
+            bitmap.compress(Bitmap.CompressFormat.JPEG,74,jpeg);
             awaiting=now;
-            forward("v"+Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP));
+            forward("v"+Base64.encodeToString(jpeg.toByteArray(),Base64.NO_WRAP));
         } catch(IllegalStateException ignored) { /* closed while changing orientation */ }
     }
 
@@ -159,6 +177,7 @@ public final class Projection extends Service {
         if(playback!=null)try { playback.stop(); } catch(IllegalStateException ignored) {}
         if(display!=null)display.release();
         if(images!=null)worker.post(images::close);
+        if(worker!=null)worker.post(()->{ if(bitmap!=null)bitmap.recycle(); packed=null; });
         if(projection!=null) {
             projection.unregisterCallback(callback);
             projection.stop();

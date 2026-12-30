@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Pause, Play, Square, Download, PanelsTopLeft, Volume2, VolumeX } from 'lucide-react'
-import { LiveView, Mirror, useFit, useScreenWindow } from './LiveView'
-import { mobile } from './androidCapture'
+import { Pause, Play, Download, PanelsTopLeft, PictureInPicture2, Monitor, Volume2, VolumeX } from 'lucide-react'
+import { LiveView, Mirror, useFit, useFloatView, useScreenWindow } from './LiveView'
+import { androidApp, mobile } from './androidCapture'
+import { ShareButtons, ShareSettings, ShareStats } from './ShareControls'
+import { ReactionLayer } from './Reactions'
+export { ShareButtons, ShareSettings }
 import type { Room, ServerEvents } from '../shared/protocol'
 import type { TabShare } from './useTabShare'
 import { Dialog, type Notice } from './common'
@@ -82,8 +85,8 @@ function useRemote(track:Track|undefined,mediaId:string){
   },[track,mediaId])
 }
 
-export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:boolean;share:TabShare;allowed:boolean;notify:Notice;install:()=>void}){
-  const media=room.player.media!
+export function Screen({room,share,allowed,notify,install}:{room:Room;host:boolean;share:TabShare;allowed:boolean;notify:Notice;install:()=>void}){
+  const {media,playing}=share.selected
   const video=useRef<HTMLVideoElement>(null)
   const [blocked,setBlocked]=useState(false)
   const [started,setStarted]=useState(false)
@@ -91,11 +94,11 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
   const [volume,setVolume]=useState(1)
   const view=useFit()
   const {popup,show}=useScreenWindow(notify)
+  const pip=useFloatView(video,notify)
   const [busy,setBusy]=useState(false)
-  const {stream,error,relayURL}=share
-  useRemote(host&&!share.screen?stream?.getVideoTracks()[0]:undefined,media.id)
-  const linked=media.kind==='screen'&&media.remote
-  const playing=room.player.playing
+  const {stream,error,relayURL,preview,own}=share
+  useRemote(own&&!share.screen?share.capture?.getVideoTracks()[0]:undefined,own?.media.id??'')
+  const linked=media.remote
   const start=()=>video.current?.play().then(()=>setBlocked(false)).catch(()=>setBlocked(true))
   useEffect(()=>{if(video.current)video.current.volume=volume},[volume])
   useEffect(()=>{
@@ -111,7 +114,7 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
       else setBlocked(true)
     })
     const timer=window.setTimeout(()=>{
-      if(host||el.videoWidth)return
+      if(preview||el.videoWidth)return
       if(relayURL)share.relayError()
       else if(stream)share.useRelay()
     },12000)
@@ -135,14 +138,14 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
         const end=ranges.end(ranges.length-1)
         const lead=end-el.currentTime
         const stalled=el.readyState<3 && el.currentTime<start && end-start>0.25
-        if((lead>1.8||stalled) && !el.seeking)el.currentTime=Math.max(start,end-0.55)
-        el.playbackRate=lead>0.85?1.06:lead<0.44?1:el.playbackRate
+        if((lead>1.4||stalled) && !el.seeking)el.currentTime=Math.max(start,end-0.45)
+        el.playbackRate=lead>0.7?1.05:lead<0.38?1:el.playbackRate
       }
     },350)
     return ()=>clearInterval(timer)
   },[relayURL])
   function ready(value:boolean){
-    if(!host&&socket.connected)socket.timeout(4000).emit('share:ready',{mediaId:media.id,ready:value},()=>{})
+    if(!preview&&socket.connected)socket.timeout(4000).emit('share:ready',{mediaId:media.id,ready:value},()=>{})
   }
   useEffect(()=>{if(!stream&&!relayURL)ready(false)},[stream,relayURL])
   async function toggle(){
@@ -152,8 +155,8 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
     finally{setBusy(false)}
   }
   const controls=<>
-    {linked&&<button className="icon" data-testid="tab-toggle" disabled={!allowed||busy} title={playing?'Пауза':'Воспроизвести'} onClick={toggle}>{playing?<Pause/>:<Play/>}</button>}
-    {!host&&<>
+    {linked&&<button className="icon" data-testid="tab-toggle" disabled={(!preview&&!allowed)||busy} title={playing?'Пауза':'Воспроизвести'} onClick={toggle}>{playing?<Pause/>:<Play/>}</button>}
+    {!preview&&<>
       <button className="icon" title={muted?'Включить звук':'Выключить звук'} aria-label="Звук показа"
         aria-pressed={!muted} onClick={()=>setMuted(!muted)}>{muted||!volume?<VolumeX/>:<Volume2/>}</button>
       <input type="range" min="0" max="1" value={volume} step=".01" className="volume" aria-label="Громкость"
@@ -163,25 +166,38 @@ export function Screen({room,host,share,allowed,notify,install}:{room:Room;host:
   </>
   const overlay=error?<div className="stage-overlay"><p>{error}</p><button className="secondary" data-testid="share-retry" onClick={share.retry}>Подключиться снова</button></div>
     :blocked?<div className="stage-overlay"><button data-testid="start-viewing" className="primary" onClick={start}>Начать просмотр</button></div>
-    :!started&&!host?<div className="stage-overlay">{share.viaServer?'Подключаем видео через сервер…':'Подключаемся к трансляции…'}</div>:null
+    :!started&&!preview?<div className="stage-overlay">{share.viaServer?'Подключаем видео через узел комнаты…':'Подключаемся к трансляции…'}</div>:null
   return <>
+    {share.shares.length>1&&<div className="cast-switch" role="group" aria-label="Выбор демонстрации">
+      {share.shares.map(s=><button key={s.media.id} aria-pressed={s.media.id===media.id}
+        onClick={()=>share.select(s.media.id)} data-testid="select-share"><Monitor/>
+        <span className="truncate">{s===own?'Мой экран':room.members.find(m=>m.id===s.ownerId)?.name}</span>
+      </button>)}
+    </div>}
     <LiveView {...view} controls={controls}>
-      <video playsInline muted={host||muted} ref={video} style={{objectFit:view.fit}} onPlaying={()=>{setStarted(true);ready(true)}}
+      <video playsInline muted={preview||muted} ref={video} style={{objectFit:view.fit}} onPlaying={()=>{setStarted(true);ready(true)}}
         onError={()=>{if(relayURL)share.relayError()}} />
       {overlay}
+      <ReactionLayer />
     </LiveView>
     {popup&&!popup.closed&&createPortal(<LiveView {...view} detached controls={controls}>
       <Mirror source={video} stream={stream} relayURL={relayURL} fit={view.fit}/>
       {overlay}
+      <ReactionLayer />
     </LiveView>,popup.document.body)}
     <div className="media-bar live-bar"><div className="soft" data-testid="share-status">{share.status}{linked?' · '+(playing?'Идёт видео':'Пауза'):''}</div>
-      {!host&&!mobile&&<button className="secondary" data-testid="share-popout" onClick={show} disabled={!started&&!popup}
+      {pip.supported&&(!androidApp||!own)&&<button className="secondary" data-testid="share-pip"
+        onClick={pip.toggle} disabled={!started&&!pip.floating} aria-pressed={pip.floating}
+        title="Измените размер окна, потянув за край"><PictureInPicture2/>{pip.floating?'Вернуть в комнату':'Поверх окон'}</button>}
+      {!preview&&!mobile&&<button className="secondary" data-testid="share-popout" onClick={show} disabled={!started&&!popup}
         title="Перетащите окно на второй монитор и дважды нажмите на видео"><PanelsTopLeft/>{popup?'Показать окно':'В отдельное окно'}</button>}
-      {!host&&!share.viaServer&&<button className="positive" data-testid="via-server" onClick={share.useRelay}>Смотреть через сервер</button>}
-      {!host&&relayURL&&<button className="positive" onClick={share.retry}>Попробовать напрямую</button>}
-      {host&&<button className="danger" data-testid="share-stop" onClick={share.stop}><Square size={16}/>Завершить показ</button>}</div>
-    {host&&<div className="soft">Если прямое соединение недоступно, показ идёт через сервер без записи.</div>}
-    {host&&!share.hasAudio&&<div className="warning" data-testid="share-no-audio">Видео без звука. Включите передачу аудио при выборе источника, если она доступна.</div>}
-    {host&&!share.screen&&!linked&&<div className="soft">Для общей паузы подключите видео через значок расширения на вкладке с фильмом. <button className="positive" onClick={install}>Установить расширение</button></div>}
+      {!preview&&!share.viaServer&&<button className="positive" data-testid="via-server" onClick={share.useRelay}>Смотреть через узел комнаты</button>}
+      {!preview&&relayURL&&<button className="positive" onClick={share.retry}>Попробовать напрямую</button>}
+      {(share.canShare||own)&&<ShareButtons share={share} connected={share.connected}/>}
+    </div>
+    <ShareStats share={share} video={video}/>
+    {share.canShare&&<ShareSettings share={share}/>}
+    {own&&!share.hasAudio&&<div className="warning" data-testid="share-no-audio">Видео без звука. Включите передачу аудио при выборе источника, если она доступна.</div>}
+    {own&&!share.screen&&!own.media.remote&&<div className="soft">Для общей паузы подключите видео через значок расширения на вкладке с фильмом. <button className="positive" onClick={install}>Установить расширение</button></div>}
   </>
 }

@@ -4,3 +4,10 @@ dist/
 test-results/
 playwright-report/
 *.log
+
+.seans-data/
+dist-app/
+*.p12
+*.pass
+*.apk
+*.exe

@@ -1,0 +1,40 @@
+.cast-settings, .cast-switch, .cast-stats {
+  display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap;
+  font-size: 13px; font-weight: 600; color: #acbbd0;
+}
+.cast-settings > span, .cast-settings label, .cast-stats strong {
+  display: inline-flex; gap: 7px; align-items: center;
+}
+.cast-settings svg, .cast-switch svg, .cast-stats svg { width: 16px; height: 16px }
+.cast-settings select, .cast-switch button {
+  min-height: 34px; border-radius: 9px; border: 1px solid var(--border); background: #1a2334;
+  color: #e8eef6; font: inherit; padding: 0 9px; cursor: pointer;
+}
+.cast-settings select:disabled { opacity: .65; cursor: default }
+.cast-settings select:focus-visible, .cast-switch button:focus-visible { outline: 2px solid var(--mint) }
+.cast-settings label { cursor: pointer }
+.cast-settings input[type=checkbox] { accent-color: var(--mint); width: 16px; height: 16px; margin: 0; cursor: pointer }
+.cast-settings kbd { font: inherit; font-size: 12px; color: var(--muted); margin-left: auto }
+.cast-settings small { font-size: 12px }
+.cast-switch { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; gap: 6px }
+.cast-switch button { flex: none; max-width: 72%; gap: 6px }
+.cast-switch button[aria-pressed=true] { background: #65f1d118; color: var(--mint); border-color: #65f1d15c }
+.cast-stats { font-size: 12px; font-variant-numeric: tabular-nums }
+.cast-stats:empty { display: none }
+.cast-stats strong { color: var(--mint) }
+.cast-stats strong[data-rating="Средняя связь"] { color: #ffda92 }
+.cast-stats strong[data-rating="Слабая связь"] { color: #ff9b9b }
+.native-pip { overflow: hidden }
+.native-pip .stage.live {
+  position: fixed; inset: 0; width: 100vw; height: 100dvh; z-index: 99;
+  min-height: 0; max-height: none; border-radius: 0;
+}
+.native-pip .live-tools, .native-pip .stage.live::after { display: none }
+@media(max-width: 1000px) {
+  .cast-settings kbd { display: none }
+}
+@media(max-width: 550px) {
+  .cast-settings, .cast-stats { font-size: 12px; gap: 8px }
+  .cast-settings select { padding: 0 5px }
+  .cast-settings > span { width: 100% }
+}

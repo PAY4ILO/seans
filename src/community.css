@@ -1,0 +1,42 @@
+.members .member-list { padding: 5px 4px; margin-inline: -4px }
+.members .member { gap: 8px }
+.members .member > .icon { width: 30px }
+.members .member > .quiet { color: #ff969e }
+.members .avatar.face { font-size: 21px }
+.chat .avatar.face { font-size: 17px }
+.member .avatar { transition: box-shadow .16s }
+.member .avatar.speaking {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--mint), 0 0 15px #65f1d166;
+}
+.peer-route { font-size: 11px; color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums }
+.member-rights { padding: 14px; border-radius: 14px; border: 1px solid var(--border); margin-bottom: 14px }
+.rights-person { display: flex; gap: 10px; align-items: center; font-weight: 750; margin-bottom: 14px }
+.rights-person button { margin-left: auto; color: #ff969e; font-size: 13px; min-height: 32px }
+.rights-person strong { margin-left: auto; color: var(--mint) }
+.member-rights .grant { font-size: 14px; font-weight: 550; cursor: pointer; padding-block: 2px }
+.member-rights .grant:last-child { margin-bottom: 0 }
+.voice-options {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px;
+  font-size: 12px; color: var(--muted);
+}
+.voice-options button { min-height: 32px; padding: 0 10px; background: #ffffff0c; border-radius: 9px; gap: 6px }
+.voice-options button::before { content: ''; height: 6px; width: 6px; background: currentColor; border-radius: 50% }
+.voice-options button[aria-pressed=true] { background: #65f1d116; color: var(--mint) }
+.voice-options span { margin-left: auto }
+.voice-row .push-to-talk { touch-action: none; user-select: none; -webkit-touch-callout: none; -webkit-user-select: none }
+.chat-image { margin-top: 6px; max-width: 100%; border-radius: 9px; overflow: hidden; cursor: zoom-in }
+.chat-image img { display: block; max-width: 100%; max-height: 165px; object-fit: contain }
+.chat-preview { display: block; max-width: 100%; max-height: 72dvh; object-fit: contain; margin: auto }
+.attachment { display: flex; align-items: center; gap: 5px; margin-bottom: 8px }
+.attachment img { width: 58px; height: 42px; object-fit: cover; border-radius: 6px }
+@media (max-width: 950px) {
+  .members .member { gap: 6px }
+  .members .member > .avatar { height: 32px; width: 32px }
+  .voice-options span { margin-left: 0 }
+}
+@media (max-width: 390px) {
+  .voice-options { gap: 6px; font-size: 11px }
+  .voice-options button { padding: 0 8px }
+  .chat .compose { padding-left: 8px; gap: 1px }
+  .chat .compose .icon { width: 29px }
+}

@@ -1,28 +1,32 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowRight, CircleHelp, Dices, Headphones, Link2, MessageCircle, Plus, Radio, RefreshCw, UserRound, UsersRound, X } from 'lucide-react'
+import { ArrowRight, CircleHelp, Dices, Headphones, Link2, LockKeyhole, Settings2, Bookmark, MessageCircle, Plus, Radio, RefreshCw, UsersRound, X } from 'lucide-react'
 import '@fontsource-variable/manrope'
 import { useSession } from './connection'
-import { home } from './routes'
+import { direct, home, packaged, roomPath } from './routes'
+import { AVATARS } from '../shared/protocol'
+import { readProfile, saveProfile, library, forget, ownerKey } from './library'
 import { Brand, Dialog } from './common'
 import { WatchRoom } from './WatchRoom'
 import { Install } from './Screen'
 import { InstallApp } from './InstallApp'
 import { androidApp, mobile } from './androidCapture'
-import { roomPath } from './routes'
 import './style.css'
 import './room.css'
+import './landing.css'
+import './programme.css'
 
 const names = ['Орион', 'Комета', 'Кинолис', 'Плюша', 'Луна', 'Спутник', 'Шелест', 'Маяк', 'Космо', 'Марс', 'Вега', 'Соня', 'Пломбир']
 
 function Help({ close }: { close: () => void }) {
   return <Dialog title="Как это работает?" close={close}>
     <div className="help-row"><UsersRound /><div><h3>Создайте комнату</h3>
-      <p>Введите ник. Скопируйте ссылку на комнату и отправьте её друзьям. Им тоже понадобится только ник.</p></div></div>
+      <p>Задайте ник и поделитесь ссылкой с друзьями. Создатель держит комнату открытой во время просмотра. Постоянную комнату можно запустить снова на том же устройстве.</p></div></div>
     <div className="help-row"><Link2 /><div><h3>Добавьте видео</h3>
-      <p>Добавьте ссылку на видео, выберите свою копию файла или покажите вкладку со звуком. В разделе «Права» ведущий может разрешить друзьям ставить на паузу.</p></div></div>
+      <p>Добавьте ссылку на видео, выберите свою копию файла или покажите вкладку со звуком. В «Очереди» можно голосовать за следующую серию и включить проверку готовности.</p></div></div>
     <div className="help-row"><Headphones /><div><h3>Смотрите и общайтесь</h3>
-      <p>Ведущий запускает видео для всей комнаты. Пишите в чат или войдите в голос. Микрофон включается отдельно.</p></div></div>
+      <p>Ведущий запускает видео для всей комнаты. Пишите в чат или войдите в голос. Для микрофона нажмите Ctrl + Shift + M, для демонстрации — Ctrl + Shift + S.</p></div></div>
+    {direct && <p>Комната работает напрямую по WebRTC. Для поиска собеседников используются публичные узлы Nostr и STUN. Участники могут видеть сетевые адреса друг друга. Передавайте ссылку только друзьям.</p>}
     <button className="primary full" onClick={close}>Понятно</button>
   </Dialog>
 }
@@ -38,7 +42,16 @@ function App() {
   const [install,setInstall]=useState(false)
   const [paste,setPaste]=useState(false)
   const [invalid,setInvalid]=useState(false)
-  const [name, setName] = useState('')
+  const [name, setName] = useState(() => readProfile().name)
+  const [avatar, setAvatar] = useState(() => readProfile().avatar)
+  const [avatarPicker,setAvatarPicker] = useState(false)
+  const [settings,setSettings] = useState(false)
+  const [title,setTitle] = useState('')
+  const [password,setPassword] = useState('')
+  const [persistent,setPersistent] = useState(false)
+  const [rooms,setRooms] = useState(library)
+  const [showRooms,setShowRooms] = useState(false)
+  const reopening = direct && !!ownerKey(linkId)
   const field = useRef<HTMLInputElement>(null)
   const [missing, setMissing] = useState(false)
   function randomName() {
@@ -51,7 +64,7 @@ function App() {
   return <div className="landing">
     <header className="welcome-nav">
       <Brand />
-      {!mobile && <button className="install-open" onClick={()=>setInstall(true)}>Установить расширение</button>}
+      {!mobile && !packaged && <button className="install-open" onClick={()=>setInstall(true)}>Установить расширение</button>}
       <InstallApp />
       <button className="help-button how-it-works" onClick={() => setHelp(true)} aria-label="Как это работает?">
         <CircleHelp /><span>Как это работает?</span>
@@ -66,27 +79,38 @@ function App() {
           </svg>
         </span>
       </h1>
-      <p className="lead">{linkId ? 'Введите ник, чтобы присоединиться к совместному просмотру.' :
+      <p className="lead">{reopening ? 'Откройте свою комнату, чтобы друзья смогли подключиться по прежней ссылке.' : linkId ? 'Введите ник, чтобы присоединиться к совместному просмотру.' :
         'Создайте комнату, пригласите друзей по ссылке и смотрите видео синхронно.'}</p>
       <form className="join-form" onSubmit={e => {
         e.preventDefault()
         if (!name.trim()) { setMissing(true); field.current?.focus(); return }
-        void enter(name.trim())
+        saveProfile(name.trim(), avatar)
+        void enter({name:name.trim(),avatar, password, ...(linkId ? {} : {title:title.trim(), persistent})})
       }}>
         <div className="name-field">
-          <UserRound />
-          <input data-testid="nickname" placeholder="Ваш ник" aria-label="Ваш ник" autoComplete="nickname" ref={field}
+          <button type="button" className="avatar-pick" aria-label="Выбрать аватар" title="Выбрать аватар" onClick={()=>setAvatarPicker(true)}>{avatar}</button>
+          <input data-testid="nickname" placeholder="Ваш ник" aria-label="Ваш ник" autoComplete="username" ref={field}
             value={name} maxLength={24} onChange={e => { setName(e.target.value); setMissing(false) }} />
           <button className="icon" type="button" title="Случайный ник" onClick={randomName}><Dices /></button>
         </div>
+        {!linkId && <button className="room-options" type="button" onClick={()=>setSettings(true)}>
+          <Settings2/><span className="truncate">{title.trim() || (persistent?'Постоянная комната':'Настроить комнату')}</span>
+          {password.length>0 && <LockKeyhole/>}
+        </button>}
+        {linkId && !reopening && <input className="field enter-password" type="password" maxLength={128}
+          autoComplete="current-password" placeholder="Пароль, если нужен" aria-label="Пароль комнаты" value={password}
+          onChange={e=>setPassword(e.target.value)}/>}
         <button data-testid="enter" className="primary full" disabled={pending}>
           {pending ? <><RefreshCw className="spin" />Подключаемся…</> : linkId ? <>Войти в комнату<ArrowRight /></> : <><Plus />Создать комнату</>}
         </button>
-        {pending && slow && <div role="status">После простоя сервер может запускаться около минуты. Повторяем подключение автоматически.</div>}
+        {pending && slow && <div role="status">Ищем создателя. Убедитесь, что у него открыта эта комната.</div>}
         {(missing || error) && <div className="error" role="alert">{missing ? 'Введите ник или нажмите на кубики.' : error}</div>}
         {linkId && <a className="back-home" href={home}>{error ? 'Создать свою комнату' : <><X />Отменить</>}</a>}
         {!linkId && !pending && <button type="button" className="back-home" onClick={()=>{setInvalid(false);setPaste(true)}}>
           <Link2 size={16}/>Войти по ссылке
+        </button>}
+        {!linkId && !pending && rooms.length>0 && <button type="button" className="back-home" onClick={()=>setShowRooms(true)}>
+          <Bookmark/>Мои комнаты · {rooms.length}
         </button>}
       </form>
     </main>
@@ -95,6 +119,29 @@ function App() {
       <span><MessageCircle />Чат и голос</span>
       <span><UsersRound />Без регистрации</span>
     </footer>
+    {avatarPicker && <Dialog title="Выберите аватар" close={()=>setAvatarPicker(false)}>
+      <div className="avatar-grid">{AVATARS.map(a=><button key={a} aria-pressed={avatar===a}
+        onClick={()=>{setAvatar(a);setAvatarPicker(false)}}>{a}</button>)}</div>
+    </Dialog>}
+    {settings && <Dialog title="Настройки комнаты" close={()=>setSettings(false)}>
+      <form className="room-settings" onSubmit={e=>{e.preventDefault();setSettings(false)}}>
+        <label>Название<input className="field" maxLength={48} value={title} onChange={e=>setTitle(e.target.value)}
+          placeholder="Например, Кино по пятницам"/></label>
+        <label>Пароль<input type="password" className="field" autoComplete="new-password" minLength={4} maxLength={128} value={password}
+          onChange={e=>setPassword(e.target.value)} placeholder="По желанию, от 4 символов"/></label>
+        <label className="grant">Постоянная комната<input type="checkbox" checked={persistent} onChange={e=>setPersistent(e.target.checked)}/></label>
+        <p>В постоянной комнате сохраняются ссылка, очередь и позиция видео. {direct && 'Для встречи откройте её на этом устройстве. Очистка данных приложения удалит комнату.'}</p>
+        <button className="primary full">Готово</button>
+      </form>
+    </Dialog>}
+    {showRooms && <Dialog title="Мои комнаты" close={()=>setShowRooms(false)}>
+      {rooms.map(item=><div key={item.id} className="saved-room">
+        <a href={roomPath(item.id)}><span className="truncate">{item.title}</span>{item.protected && <LockKeyhole/>}
+          <small>{item.owner?'Открыть для друзей':'Войти'}</small></a>
+        <button className="icon" title="Скрыть из списка" onClick={()=>{forget(item.id);setRooms(library())}}><X/></button>
+      </div>)}
+      {!rooms.length && <p>Нет сохранённых комнат.</p>}
+    </Dialog>}
     {help && <Help close={() => setHelp(false)} />}
     {install && <Install close={()=>setInstall(false)} />}
     {paste && <Dialog title="Войти по ссылке" close={()=>setPaste(false)}>
@@ -102,7 +149,7 @@ function App() {
         e.preventDefault()
         try {
           const url = new URL(String(new FormData(e.currentTarget).get('link')).trim())
-          if (![location.origin, 'https://pay4ilo.github.io', 'https://seans-cwcr.onrender.com'].includes(url.origin)) throw Error()
+          if (![location.origin, 'https://pay4ilo.github.io'].includes(url.origin)) throw Error()
           const id = url.pathname.match(/^\/room\/([\w-]{22})\/?$/)?.[1] ?? url.searchParams.get('room')
           if (!id || !/^[\w-]{22}$/.test(id)) throw Error()
           location.assign(roomPath(id))

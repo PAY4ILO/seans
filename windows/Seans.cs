@@ -1,189 +1,107 @@
 using System;
-using System.Diagnostics;
-using System.Drawing;
+using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.ComTypes;
-using System.Text;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Сеанс")]
 [assembly: AssemblyProduct("Сеанс")]
-[assembly: AssemblyDescription("Совместный просмотр в отдельном окне Microsoft Edge")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyDescription("Совместный просмотр, демонстрация и голосовой чат")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 internal static class Seans
 {
-    const string Site = "https://seans-cwcr.onrender.com/";
-    const string AppId = "PAY4ILO.Seans.Windows";
+    internal const string AppId = "PAY4ILO.Seans.Windows";
+    internal static readonly string Data = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PAY4ILO", "Seans");
 
     [DllImport("shell32.dll")]
     static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);
 
-    // Keep the installed Edge profile and the normal browser permission dialogs.
-    // Never pass user input, an invitation or an arbitrary URL as a command line.
-    internal static ProcessStartInfo EdgeWindow()
+    static byte[] Bytes(string resource)
     {
-        var roots = new[] { Environment.SpecialFolder.ProgramFilesX86,
-            Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.LocalApplicationData };
-        foreach (var root in roots)
+        using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource))
+        using (var target = new MemoryStream())
         {
-            string directory = Environment.GetFolderPath(root);
-            if (String.IsNullOrEmpty(directory)) continue;
-            string edge = Path.Combine(directory, @"Microsoft\Edge\Application\msedge.exe");
-            if (File.Exists(edge))
-                return new ProcessStartInfo(edge, "--app=" + Site) { UseShellExecute = false };
+            if (source == null) throw new FileNotFoundException("Нет ресурса " + resource);
+            source.CopyTo(target);
+            return target.ToArray();
         }
-        throw new FileNotFoundException("Для «Сеанса» нужен Microsoft Edge. Установите его или откройте " + Site + " в браузере.");
+    }
+
+    static string PrepareLoader(string root)
+    {
+        byte[] file = Bytes("WebView2Loader.dll");
+        string folder = Path.Combine(root, "Runtime", Updates.Digest(file).Substring(0,16));
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, "WebView2Loader.dll");
+        if (!File.Exists(path))
+        {
+            var tmp = Path.Combine(folder, Path.GetRandomFileName());
+            File.WriteAllBytes(tmp, file);
+            try { File.Move(tmp, path); }
+            catch (IOException) { File.Delete(tmp); if (!File.Exists(path)) throw; }
+        }
+        if (Updates.Digest(File.ReadAllBytes(path)) != Updates.Digest(file))
+            throw new InvalidDataException("Повреждён загрузчик WebView2 в " + folder);
+        return folder;
     }
 
     [STAThread]
-    static void Main(string[] args)
+    static int Main(string[] args)
     {
+        bool test = args.Length == 1 && args[0] == "--self-test";
+        string root = test ? Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "self-test") : Data;
+        string site = Path.Combine(root, "UI", Guid.NewGuid().ToString("N"));
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         SetCurrentProcessExplicitAppUserModelID(AppId);
         try
         {
-            var launch = EdgeWindow();
-            if (args.Length != 1 || args[0] != "--open")
+            Directory.CreateDirectory(site);
+            var libraries = new Dictionary<string, Assembly>();
+            AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e)
             {
-                using (var form = new Welcome())
-                {
-                    if (form.ShowDialog() != DialogResult.OK) return;
-                    if (form.AddShortcut)
-                    {
-                        try { Shortcut.Create(Application.ExecutablePath, AppId); }
-                        catch (Exception e)
-                        {
-                            MessageBox.Show("Не удалось добавить ярлык. «Сеанс» всё равно откроется.\n\n" + e.Message,
-                                "Сеанс", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        }
-                    }
-                }
+                Assembly value;
+                return libraries.TryGetValue(e.Name, out value) ? value : null;
+            };
+            foreach (var library in new[] {"Core", "WinForms"})
+            {
+                var assembly = Assembly.Load(Bytes("Microsoft.Web.WebView2." + library + ".dll"));
+                libraries[assembly.FullName] = assembly;
             }
-            using (Process.Start(launch)) { }
+
+            using (var data = new MemoryStream(Bytes("app.zip")))
+            using (var zip = new ZipArchive(data, ZipArchiveMode.Read)) zip.ExtractToDirectory(site);
+            return Run(root, site, PrepareLoader(root), args.Length == 1 ? args[0] : "", test);
         }
-        catch (Exception e)
+        catch (Exception ex)
         {
-            MessageBox.Show(e.Message, "Сеанс", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (test) Console.Error.WriteLine(ex);
+            else MessageBox.Show(ex.Message, "Сеанс", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
         }
-    }
-}
-
-internal sealed class Welcome : Form
-{
-    readonly CheckBox shortcut;
-    public bool AddShortcut { get { return shortcut.Checked; } }
-
-    public Welcome()
-    {
-        Text = "Сеанс";
-        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        Font = new Font("Segoe UI", 10);
-        BackColor = Color.FromArgb(11, 20, 42);
-        ForeColor = Color.White;
-        StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MinimizeBox = MaximizeBox = false;
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(440, 252);
-        Controls.Add(new PictureBox { Image = Icon.ToBitmap(), Left = 25, Top = 25,
-            Size = new Size(38, 38), SizeMode = PictureBoxSizeMode.Zoom });
-        Controls.Add(new Label { Text = "Сеанс", Left = 72, Top = 20, AutoSize = true,
-            Font = new Font("Segoe UI", 21, FontStyle.Bold) });
-        Controls.Add(new Label { Text = "Совместный просмотр в отдельном окне Microsoft Edge. Вы сами выбираете, какой экран и звук передать друзьям.",
-            Left = 26, Top = 78, Size = new Size(393, 64) });
-        shortcut = new CheckBox { Text = "Добавить ярлык в меню «Пуск»", AutoSize = true,
-            Left = 26, Top = 150, TabIndex = 1 };
-        Controls.Add(shortcut);
-        var open = new Button { Text = "Открыть «Сеанс»", BackColor = Color.FromArgb(101, 241, 209),
-            ForeColor = BackColor, FlatStyle = FlatStyle.Flat, Left = 26, Top = 190,
-            Size = new Size(212, 40), DialogResult = DialogResult.OK, TabIndex = 0 };
-        open.FlatAppearance.BorderSize = 0;
-        Controls.Add(open);
-        AcceptButton = open;
-        var close = new Button { Text = "Отмена", FlatStyle = FlatStyle.Flat, Left = 254, Top = 190,
-            Size = new Size(160, 40), DialogResult = DialogResult.Cancel, TabIndex = 2 };
-        close.FlatAppearance.BorderColor = Color.FromArgb(68, 86, 118);
-        Controls.Add(close);
-        CancelButton = close;
-    }
-}
-
-// Use a real shell link with an AppUserModelID so Windows can identify the
-// launcher independently of the default browser's own Start menu entry.
-internal static class Shortcut
-{
-    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
-    private class ShellLink { }
-
-    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
-    private interface IShellLinkW
-    {
-        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, IntPtr find, int flags);
-        void GetIDList(out IntPtr list);
-        void SetIDList(IntPtr list);
-        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
-        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string value);
-        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
-        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string value);
-        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
-        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string value);
-        void GetHotkey(out short key);
-        void SetHotkey(short key);
-        void GetShowCmd(out int command);
-        void SetShowCmd(int command);
-        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size, out int index);
-        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
-        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, int reserved);
-        void Resolve(IntPtr window, int flags);
-        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
-    }
-
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    struct Key { public Guid Group; public uint Id; }
-    [StructLayout(LayoutKind.Explicit, Size = 24)]
-    struct Value { [FieldOffset(0)] public ushort Type; [FieldOffset(8)] public IntPtr Text; }
-
-    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
-    interface IPropertyStore
-    {
-        void GetCount(out uint count);
-        void GetAt(uint index, out Key key);
-        void GetValue(ref Key key, out Value value);
-        void SetValue(ref Key key, ref Value value);
-        void Commit();
-    }
-
-    public static void Create(string exe, string appId)
-    {
-        var folder = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-        if (String.IsNullOrEmpty(folder)) throw new DirectoryNotFoundException("Нет папки меню «Пуск».");
-        var path = Path.Combine(folder, "Сеанс.lnk");
-        if (File.Exists(path) && MessageBox.Show("Ярлык «Сеанс» уже есть в меню «Пуск». Заменить его?",
-            "Сеанс", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-        Save(path, exe, appId);
-    }
-
-    internal static void Save(string path, string exe, string appId)
-    {
-        var link = (IShellLinkW)new ShellLink();
-        link.SetPath(exe);
-        link.SetArguments("--open");
-        link.SetIconLocation(exe, 0);
-        link.SetDescription("Сеанс — совместный просмотр");
-        var store = (IPropertyStore)link;
-        var key = new Key { Group = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5 };
-        var value = new Value { Type = (ushort)VarEnum.VT_LPWSTR, Text = Marshal.StringToCoTaskMemUni(appId) };
-        try
+        finally
         {
-            store.SetValue(ref key, ref value);
-            store.Commit();
-            ((IPersistFile)link).Save(path, true);
+            // Only the fresh private folder just used for this instance.
+            try { if (Directory.Exists(site)) Directory.Delete(site, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
-        finally { Marshal.FreeCoTaskMem(value.Text); }
+    }
+
+    // Do not resolve WebView2 types before the embedded library resolver is ready.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Run(string root, string site, string loader, string argument, bool test)
+    {
+        using (var form = new RoomWindow(root, site, loader, argument, test))
+        {
+            Application.Run(form);
+            return form.Result;
+        }
     }
 }

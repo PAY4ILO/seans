@@ -1,4 +1,4 @@
-package ru.seans.watch;
+package ru.seans.watch2;
 
 import android.Manifest;
 import android.app.*;
@@ -13,31 +13,58 @@ import android.util.Rational;
 import android.view.*;
 import android.webkit.*;
 import android.widget.*;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 
 public final class MainActivity extends Activity {
-    static final String SITE = "https://seans-cwcr.onrender.com";
+    static final String SITE = "https://appassets.androidplatform.net";
+    private static final String OLD = "ru.seans.watch";
     private static final int CAPTURE=1, AUDIO=2, MIC=3, PICK=4;
     private WebView web;
     private WebMessagePort port;
     private PermissionRequest mic;
     private ValueCallback<Uri[]> file;
-    private boolean starting, sharing;
+    private boolean starting, sharing, voice;
     private TextView pip;
+    private Updates updates;
 
     static boolean trusted(Uri uri) {
-        return uri!=null && "https".equals(uri.getScheme()) && "seans-cwcr.onrender.com".equals(uri.getEncodedAuthority());
+        return uri!=null && "https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getEncodedAuthority());
     }
 
     private static String page(Intent intent) {
         Uri uri = intent.getData();
         if (uri!=null && "https".equals(uri.getScheme())) {
             String id = null;
-            if (trusted(uri) && uri.getPath()!=null && uri.getPath().matches("/room/[a-zA-Z0-9_-]{22}")) id=uri.getLastPathSegment();
             if ("pay4ilo.github.io".equals(uri.getEncodedAuthority()) && "/seans/".equals(uri.getPath())) id=uri.getQueryParameter("room");
-            if (id!=null && id.matches("[a-zA-Z0-9_-]{22}")) return SITE+"/room/"+id;
+            if (id!=null && id.matches("[a-zA-Z0-9_-]{22}")) return SITE+"/?room="+id;
         }
         return SITE+"/";
+    }
+
+    private WebResourceResponse asset(Uri url) {
+        // Never fall back to a network fetch for the origin that owns the native bridge.
+        String path=url.getPath();
+        if ("/".equals(path)) path="/index.html";
+        if (path!=null && path.matches("/[a-zA-Z0-9_./-]+") && !path.contains("..")) {
+            String ext=MimeTypeMap.getFileExtensionFromUrl(path);
+            String mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            switch(ext) {
+                case "html": mime="text/html"; break;
+                case "js": mime="text/javascript"; break;
+                case "css": mime="text/css"; break;
+                case "woff2": mime="font/woff2"; break;
+                case "webmanifest": mime="application/manifest+json"; break;
+                case "svg": mime="image/svg+xml"; break;
+            }
+            try {
+                return new WebResourceResponse(mime==null?"application/octet-stream":mime,
+                    mime!=null && mime.startsWith("text/")?"UTF-8":null, 200,"OK",
+                    Collections.singletonMap("Cache-Control","no-store"), getAssets().open(path.substring(1)));
+            } catch (IOException ignored) {}
+        }
+        return new WebResourceResponse("text/plain","UTF-8",404,"Not Found",Collections.emptyMap(),null);
     }
 
     @Override public void onCreate(Bundle state) {
@@ -69,11 +96,14 @@ public final class MainActivity extends Activity {
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setUserAgentString(settings.getUserAgentString()+" SeansAndroid/1.2");
+        settings.setUserAgentString(settings.getUserAgentString()+" SeansAndroid/2.0");
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r) {
+                return trusted(r.getUrl())?asset(r.getUrl()):null;
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r) {
                 if (!r.isForMainFrame()) return true;
-                return !trusted(r.getUrl());
+                return !trusted(r.getUrl()) || !"/".equals(r.getUrl().getPath());
             }
             @Override public void onPageStarted(WebView v,String url, Bitmap icon) {
                 closePort();
@@ -86,6 +116,11 @@ public final class MainActivity extends Activity {
                 port.setWebMessageCallback(new WebMessagePort.WebMessageCallback(){
                     @Override public void onMessage(WebMessagePort origin,WebMessage msg) {
                         if (origin!=port || !trusted(Uri.parse(web.getUrl()))) return;
+                        if (msg.getData()!=null && msg.getData().startsWith("quality:") && !sharing && !starting)
+                            Projection.configure(msg.getData());
+                        if ("voice:start".equals(msg.getData())) startVoice();
+                        if ("voice:stop".equals(msg.getData())) stopVoice();
+                        if ("pip:video".equals(msg.getData())) showPip();
                         if ("start".equals(msg.getData()) && !sharing && !starting) askCapture();
                         if ("stop".equals(msg.getData())) stopCapture();
                         if ("frameDone".equals(msg.getData())) Projection.received();
@@ -95,8 +130,8 @@ public final class MainActivity extends Activity {
             }
             @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e) {
                 if (!r.isForMainFrame() || isFinishing()) return;
-                new AlertDialog.Builder(MainActivity.this).setTitle("Нет связи с сервером")
-                    .setMessage("Проверьте интернет и повторите подключение.")
+                new AlertDialog.Builder(MainActivity.this).setTitle("Не удалось открыть «Сеанс»")
+                    .setMessage("Повторите запуск или переустановите приложение.")
                     .setPositiveButton("Повторить",(d,i)->v.reload()).setNegativeButton("Закрыть",(d,i)->finish()).show();
             }
         });
@@ -105,8 +140,12 @@ public final class MainActivity extends Activity {
                 if (!trusted(r.getOrigin()) || mic!=null || starting || r.getResources().length!=1 ||
                     !PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r.getResources()[0])) { r.deny(); return; }
                 mic=r;
-                if (audioAllowed()) finishMic();
-                else requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC);
+                ArrayList<String> permissions=new ArrayList<>();
+                if (!audioAllowed()) permissions.add(Manifest.permission.RECORD_AUDIO);
+                if (Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+                    permissions.add(Manifest.permission.POST_NOTIFICATIONS);
+                if (permissions.isEmpty()) finishMic();
+                else requestPermissions(permissions.toArray(new String[0]),MIC);
             }
             @Override public void onPermissionRequestCanceled(PermissionRequest r) { if (mic==r) mic=null; }
             @Override public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> cb,FileChooserParams params) {
@@ -118,12 +157,29 @@ public final class MainActivity extends Activity {
             }
         });
         web.loadUrl(page(getIntent()));
+        updates=new Updates(this);
+        if (!offerRemoval()) updates.check();
+    }
+
+    private boolean offerRemoval() {
+        if (getPreferences(MODE_PRIVATE).getBoolean("old-offered",false)) return false;
+        try { getPackageManager().getPackageInfo(OLD,0); }
+        catch (PackageManager.NameNotFoundException e) { return false; }
+        new AlertDialog.Builder(this).setTitle("Найдена старая версия")
+            .setMessage("Новый «Сеанс» установлен отдельно. Удалить прежнее приложение и его локальные данные через Android?")
+            .setPositiveButton("Удалить старую версию",(d,i)->{
+                try { startActivity(new Intent(Intent.ACTION_DELETE,Uri.parse("package:"+OLD))); }
+                catch (RuntimeException e) { Toast.makeText(this,"Удалите старое приложение в настройках Android.",Toast.LENGTH_LONG).show(); }
+            })
+            .setNegativeButton("Оставить",null).show();
+        getPreferences(MODE_PRIVATE).edit().putBoolean("old-offered",true).apply();
+        return true;
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         String target=page(intent);
-        if (target.contains("/room/") && !target.equals(web.getUrl())) web.loadUrl(target);
+        if (target.contains("?room=") && !target.equals(web.getUrl())) web.loadUrl(target);
     }
     private boolean audioAllowed() { return checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED; }
     private void finishMic() {
@@ -153,6 +209,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if (request==Updates.ALLOW && updates!=null) updates.install();
         if (request==PICK && file!=null) {
             Uri uri=data==null?null:data.getData();
             file.onReceiveValue(result==RESULT_OK && uri!=null && "content".equals(uri.getScheme()) ? new Uri[]{uri}:null);
@@ -184,19 +241,47 @@ public final class MainActivity extends Activity {
     }
     private void closePort() {
         stopCapture();
+        stopVoice();
         if (port!=null) port.close();
         port=null;
     }
+    private void startVoice() {
+        if (voice || !audioAllowed()) return;
+        voice=true;
+        VoiceService.sink=this;
+        try { startForegroundService(new Intent(this,VoiceService.class)); }
+        catch (RuntimeException e) { voiceFailed(); }
+    }
+    private void stopVoice() {
+        if (VoiceService.sink==this) {
+            VoiceService.sink=null;
+            stopService(new Intent(this,VoiceService.class));
+        }
+        voice=false;
+    }
+    void voiceFailed() {
+        stopVoice();
+        Toast.makeText(this,"Android не разрешил фоновую связь. Не сворачивайте приложение.",Toast.LENGTH_LONG).show();
+    }
+    void leaveVoice() {
+        if (voice && port!=null)
+            web.evaluateJavascript("window.dispatchEvent(new Event('seans:voice-leave'))",null);
+        stopVoice();
+    }
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (sharing && !isInPictureInPictureMode() && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+        if (sharing) showPip();
+    }
+    private void showPip() {
+        if (!isInPictureInPictureMode() && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             try { enterPictureInPictureMode(new PictureInPictureParams.Builder().setAspectRatio(new Rational(16,9)).build()); }
             catch (RuntimeException ignored) {}
         }
     }
     @Override public void onPictureInPictureModeChanged(boolean mode,Configuration config) {
         super.onPictureInPictureModeChanged(mode,config);
-        pip.setVisibility(mode?View.VISIBLE:View.GONE);
+        pip.setVisibility(mode && sharing?View.VISIBLE:View.GONE);
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('seans:pip',{detail:"+mode+"}))",null);
     }
     @Override protected void onDestroy() {
         closePort();

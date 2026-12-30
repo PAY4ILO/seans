@@ -5,7 +5,9 @@ import type { Watch } from '../shared/protocol'
 // including when joining an existing broadcast. Only live tab tracks get here.
 const videoOnly = 'video/webm;codecs=vp8'
 const withAudio = 'video/webm;codecs=vp8,opus'
-const chunkSize = 48 * 1024
+// Keep each WebM fragment on Trystero's ordered small-message path.
+// The bulk channel for larger payloads can complete out of order.
+const chunkSize = 12 * 1024
 
 export function relayTab(stream: MediaStream, watch: Watch, to: string, failed: () => void) {
   const mime = stream.getAudioTracks().some(t => t.readyState === 'live') ? withAudio : videoOnly
@@ -36,9 +38,9 @@ export function relayTab(stream: MediaStream, watch: Watch, to: string, failed: 
       if (stopped) return
       const buffer = await event.data.arrayBuffer()
       if (stopped || !socket.connected) return
-      const engine = socket.io.engine
-      const ws = (engine.transport as { ws?: WebSocket }).ws
-      if (engine.writeBuffer.length > 100 || (ws?.bufferedAmount ?? 0) > 2_000_000) return abort()
+      const engine = socket.io?.engine
+      const ws = (engine?.transport as { ws?: WebSocket } | undefined)?.ws
+      if ((engine?.writeBuffer?.length ?? 0) > 100 || (ws?.bufferedAmount ?? 0) > 2_000_000) return abort()
       for (let i = 0; i < buffer.byteLength; i += chunkSize) {
         const data = buffer.slice(i, i + chunkSize)
         socket.emit('share:part', { ...watch, to, data, mime: first ? mime : undefined })

@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs'
+import { join as pathJoin } from 'node:path'
+import { tmpdir } from 'node:os'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { io as connect } from 'socket.io-client'
 import { createWatchServer } from '../server/server.ts'
-import type { Connection, RelayPart, Result, Room, Session } from '../shared/protocol.ts'
+import type { Connection, RelayPart, Restore, Result, Room, Session } from '../shared/protocol.ts'
 
 function ok<T>(result: Result<T>): T {
   if (!result.ok) assert.fail(result.error)
@@ -12,12 +15,13 @@ function ok<T>(result: Result<T>): T {
 }
 
 async function fixture(t: TestContext, options: Parameters<typeof createWatchServer>[0] = {}) {
-  const { httpServer, io } = createWatchServer({ iceServers: [], ...options })
+  const { httpServer, io } = createWatchServer({ iceServers: [], database: ':memory:', ...options })
   const clients: Connection[] = []
-  t.after(async () => {
+  const close = async () => {
     for (const client of clients) client.disconnect()
-    await io.close()
-  })
+    if (httpServer.listening) await io.close()
+  }
+  t.after(close)
   httpServer.listen(0, '127.0.0.1')
   await once(httpServer, 'listening')
   const address = httpServer.address()
@@ -42,7 +46,7 @@ async function fixture(t: TestContext, options: Parameters<typeof createWatchSer
     const data = ok(await socket.emitWithAck('join', { roomId, name, token }))
     return { socket, ...data }
   }
-  return { host, roomId, session, client, join }
+  return { host, roomId, session, client, join, close }
 }
 
 function untilRoom(socket: Connection, predicate: (room: Room) => boolean) {
@@ -56,6 +60,221 @@ function untilRoom(socket: Connection, predicate: (room: Room) => boolean) {
     })
   })
 }
+
+test('Комната с паролем сохраняет фильм и очередь после перезапуска, без токенов и чата', async t => {
+  const dir = mkdtempSync(pathJoin(tmpdir(), 'seans-'))
+  const database = pathJoin(dir, 'rooms.db')
+  const first = await fixture(t, {database})
+  const creator = await first.client()
+  const password = 'private-password'
+  const session = ok(await creator.emitWithAck('create', {name:'Ира', avatar:'🐙', persistent:true, password, title:'Друзья'}))
+  const roomId = session.room.id
+  assert(session.recoveryKey)
+  assert.equal(session.room.members[0].avatar, '🐙')
+  assert.equal(session.room.title, 'Друзья')
+  assert(session.room.protected)
+  assert(session.room.persistent)
+  assert(!JSON.stringify(session.room).includes(password))
+  const visitor = await first.client()
+  for (const wrong of [undefined, 'неверный']) {
+    assert(!(await visitor.emitWithAck('join', {roomId, name:'Петя', password:wrong})).ok)
+  }
+  const guest = ok(await visitor.emitWithAck('join', {roomId, name:'Петя', password}))
+  assert.equal(guest.recoveryKey, undefined)
+  ok(await visitor.emitWithAck('chat', {text:'only-in-ram'}))
+  const media = ok(await creator.emitWithAck('source', {kind:'url', url:'https://example.org/show.mp4'}))
+  ok(await creator.emitWithAck('ready', {mediaId:media.id, duration:90}))
+  ok(await creator.emitWithAck('control', {mediaId:media.id, action:'seek', position:35}))
+  ok(await creator.emitWithAck('waitForAll', {enabled:true}))
+  ok(await creator.emitWithAck('queue:add', {url:'https://example.org/next.m3u8'}))
+  await first.close()
+  const raw = readFileSync(database)
+  for (const value of [password, session.token, session.recoveryKey, 'only-in-ram']) assert(!raw.includes(value))
+  const second = await fixture(t, {database})
+  const fresh = await second.client()
+  assert(!(await fresh.emitWithAck('join', {name:'Ира', token:session.token, roomId})).ok)
+  const joined = ok(await fresh.emitWithAck('join', {name:'Ира', password, roomId}))
+  assert.equal(joined.room.title, session.room.title)
+  assert(joined.room.waitForAll)
+  assert.equal(joined.room.hostId, joined.selfId)
+  assert.equal(joined.room.queue[0].name, 'next.m3u8')
+  assert.equal(joined.room.player.media?.duration, 90)
+  assert.equal(joined.room.player.position, 35)
+  assert(!joined.room.player.playing)
+  assert.deepEqual(joined.messages, [])
+  await second.close()
+  unlinkSync(database)
+  rmdirSync(dir)
+})
+
+test('Восстановление с прежним приглашением доступно только по ключу и только при утрате комнаты', async t => {
+  const first = await fixture(t)
+  const creator = await first.client()
+  const session = ok(await creator.emitWithAck('create', {name:'Ира', persistent:true}))
+  assert(session.recoveryKey)
+  const roomId = session.room.id
+  const backup: Restore = {
+    roomId, recoveryKey:session.recoveryKey, name:'Ира', title:'Друзья', password:'secure', waitForAll:false,
+    player: {media:{kind:'url', name:'bad', url:'https://example.org/movie.mp4', id:'bad', duration:21},
+      playing:true, updatedAt:0, position:15},
+    queue:[{id:'bad', name:'bad', url:'https://example.org/next.mp4', votes:['bad']}],
+  }
+  const visitor = await first.client()
+  assert(!(await visitor.emitWithAck('restore', backup)).ok)
+  await first.close()
+  const second = await fixture(t)
+  const fresh = await second.client()
+  assert(!(await fresh.emitWithAck('restore', {...backup, recoveryKey:'x'.repeat(43)})).ok)
+  assert(!(await fresh.emitWithAck('restore', {...backup, queue:[{...backup.queue[0],url:'javascript:bad'}]})).ok)
+  const restored = ok(await fresh.emitWithAck('restore', backup))
+  assert.equal(restored.room.id, roomId)
+  assert(restored.room.protected)
+  assert(restored.room.persistent)
+  assert.equal(restored.room.player.media?.name, 'movie.mp4')
+  assert.equal(restored.room.player.playing, false)
+  assert.equal(restored.room.player.position, 15)
+  assert.deepEqual(restored.room.queue[0].votes, [])
+  assert.notEqual(restored.room.queue[0].id, 'bad')
+  const next = await second.client()
+  assert(!(await next.emitWithAck('join', {name:'Петя', roomId})).ok)
+  ok(await next.emitWithAck('join', {name:'Петя', roomId, password:backup.password}))
+})
+
+test('Один голос, ручная готовность, автоматическая смена серии и запуск после загрузки', async t => {
+  const {host, join} = await fixture(t)
+  const guest = await join()
+  const source = ok(await host.emitWithAck('source', {kind:'local', name:'start.mp4', duration:0.2}))
+  const mediaId = source.id
+  assert(!(await guest.socket.emitWithAck('queue:add', {url:'https://example.org/file.mp4'})).ok)
+  assert(!(await host.emitWithAck('queue:add', {url:'file:///a'})).ok)
+  ok(await host.emitWithAck('queue:add', {url:'https://example.org/first.mp4'}))
+  const updated = untilRoom(host, r => r.queue.length === 2)
+  ok(await host.emitWithAck('queue:add', {url:'https://example.org/second.mp4'}))
+  const [a,b] = (await updated).queue
+  ok(await guest.socket.emitWithAck('queue:vote',{id:a.id}))
+  const voted = untilRoom(host, r => r.queue[1]?.votes.length === 1)
+  ok(await guest.socket.emitWithAck('queue:vote',{id:b.id}))
+  assert.deepEqual((await voted).queue[0].votes, [])
+  assert(!(await guest.socket.emitWithAck('queue:remove',{id:b.id})).ok)
+  assert(!(await guest.socket.emitWithAck('queue:next')).ok)
+  ok(await host.emitWithAck('waitForAll',{enabled:true}))
+  assert(!(await host.emitWithAck('confirm',{mediaId,confirmed:true})).ok)
+  for (const client of [host, guest.socket]) ok(await client.emitWithAck('ready',{mediaId,duration:0.2}))
+  ok(await host.emitWithAck('confirm',{mediaId,confirmed:true}))
+  assert(!(await host.emitWithAck('control',{mediaId,action:'play'})).ok)
+  ok(await guest.socket.emitWithAck('confirm',{mediaId,confirmed:true}))
+  const next = untilRoom(host, r => r.player.media?.id === b.id)
+  ok(await host.emitWithAck('control',{mediaId,action:'play'}))
+  const room = await next
+  assert.equal(room.queue[0].id, a.id)
+  assert(!room.player.playing)
+  assert(room.members.every(m => !m.confirmed && !m.ready))
+  ok(await host.emitWithAck('waitForAll',{enabled:false}))
+  ok(await host.emitWithAck('queue:next'))
+  const started = untilRoom(host, r => r.player.media?.id === a.id && r.player.playing)
+  ok(await host.emitWithAck('ready',{mediaId:a.id,duration:80}))
+  assert.equal((await started).queue.length, 0)
+})
+
+test('Права управляющего и перемотки независимы, исключение отзывает доступ к комнате', async t => {
+  const {host, session, join} = await fixture(t)
+  const manager = await join('Управляющий')
+  const viewer = await join()
+  const memberId = viewer.selfId
+  const mediaId = ok(await host.emitWithAck('source',{kind:'local', name:'test.mp4',duration:100})).id
+  ok(await host.emitWithAck('permission',{memberId:manager.selfId, canManage:true}))
+  assert(!(await manager.socket.emitWithAck('permission',{memberId,canManage:true})).ok)
+  assert(!(await manager.socket.emitWithAck('kick',{memberId:session.selfId})).ok)
+  ok(await manager.socket.emitWithAck('permission',{memberId,canSeek:true}))
+  ok(await viewer.socket.emitWithAck('control',{mediaId,action:'seek',position:10}))
+  assert(!(await viewer.socket.emitWithAck('control',{mediaId,action:'play'})).ok)
+  assert(!(await viewer.socket.emitWithAck('kick',{memberId:manager.selfId})).ok)
+  let kicked = false
+  viewer.socket.once('kicked', () => { kicked = true })
+  ok(await manager.socket.emitWithAck('kick',{memberId}))
+  assert(!(await viewer.socket.emitWithAck('chat',{text:'Недоступно'})).ok)
+  assert(kicked)
+  assert.notEqual((await join('Вернулся',viewer.token)).selfId, viewer.selfId)
+})
+
+test('Позиция сохраняется при смене источника, выход последнего зрителя ставит фильм на паузу', async t => {
+  const {host, join} = await fixture(t)
+  const movie = {kind:'url', url:'https://example.org/film.mp4'} as const
+  const mediaId = ok(await host.emitWithAck('source', movie)).id
+  ok(await host.emitWithAck('ready', {mediaId, duration:85}))
+  ok(await host.emitWithAck('control',{mediaId, action:'seek',position:50}))
+  ok(await host.emitWithAck('source', {kind:'screen'}))
+  const back = untilRoom(host, room => room.player.media?.kind === 'url')
+  const freshId = ok(await host.emitWithAck('source', movie)).id
+  assert.equal((await back).player.position, 50)
+  ok(await host.emitWithAck('control',{mediaId:freshId, action:'play'}))
+  await wait(30)
+  ok(await host.emitWithAck('leave'))
+  const {room} = await join()
+  assert(room.player.position > 50)
+  assert(!room.player.playing)
+})
+
+test('Одновременные показы изолированы по владельцу, переключение отключает предыдущего отправителя', async t => {
+  const {host, session, join} = await fixture(t)
+  const second = await join()
+  const viewer = await join()
+  const memberId = second.selfId
+  const firstId = ok(await host.emitWithAck('source', {kind:'screen'})).id
+  assert(!(await second.socket.emitWithAck('source', {kind:'screen'})).ok)
+  ok(await host.emitWithAck('permission', {memberId, canShare:true}))
+  const changed = untilRoom(viewer.socket, room => room.shares.length === 2)
+  const secondId = ok(await second.socket.emitWithAck('source', {kind:'screen'})).id
+  assert.deepEqual((await changed).shares.map(s => s.ownerId), [session.selfId, memberId])
+  assert(!(await second.socket.emitWithAck('share:stop', {mediaId:firstId})).ok)
+  assert(!(await host.emitWithAck('share:state', {mediaId:secondId, enabled:true, playing:true})).ok)
+  const firstWatch = {mediaId:firstId, attempt:'same'}
+  const secondWatch = {mediaId:secondId, attempt:'same'}
+  const cancelled: unknown[] = []
+  host.on('share:cancel', value => cancelled.push(value))
+  ok(await viewer.socket.emitWithAck('share:watch', firstWatch))
+  ok(await viewer.socket.emitWithAck('share:relay', secondWatch))
+  await host.emitWithAck('clock')
+  assert.deepEqual(cancelled, [{...firstWatch, from: viewer.selfId}])
+  const received: RelayPart[] = []
+  viewer.socket.on('share:part', value => received.push(value))
+  const part = {to:viewer.selfId, mime:'video/webm;codecs=vp8', data:new ArrayBuffer(8)}
+  host.emit('share:part', {...part, ...firstWatch})
+  host.emit('share:part', {...part, ...secondWatch})
+  await host.emitWithAck('clock')
+  second.socket.emit('share:part', {...part, ...secondWatch})
+  await second.socket.emitWithAck('clock')
+  await viewer.socket.emitWithAck('clock')
+  assert.deepEqual(received.map(p => p.mediaId), [secondId])
+  const switched = untilRoom(viewer.socket, room => room.player.media?.id === secondId)
+  ok(await host.emitWithAck('share:stop',{mediaId:firstId}))
+  assert.equal((await switched).shares.length, 1)
+  const stopped = untilRoom(viewer.socket, room => !room.shares.length)
+  ok(await host.emitWithAck('permission', {memberId, canShare:false}))
+  assert.equal((await stopped).player.media, null)
+})
+
+test('Чат принимает GIF, отсеивает посторонние форматы и ограничивает частоту реакций', async t => {
+  const {host, session, join} = await fixture(t)
+  const guest = await join()
+  for (const image of ['data:image/svg+xml;base64,c3Zn', 'https://example.org/a.png', 'data:image/gif;base64,ZXJyb3I=']) {
+    assert(!(await host.emitWithAck('chat',{text:'', image})).ok)
+  }
+  const images: string[] = []
+  guest.socket.on('message', message => { if (message.image) images.push(message.image) })
+  const image = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  ok(await host.emitWithAck('chat',{text:'',image}))
+  assert(!(await host.emitWithAck('chat',{text:'',image})).ok)
+  const reactions: unknown[] = []
+  guest.socket.on('reaction', reaction => reactions.push(reaction))
+  assert(!(await host.emitWithAck('reaction',{emoji:'не реакция'})).ok)
+  ok(await host.emitWithAck('reaction',{emoji:'🍿'}))
+  assert(!(await host.emitWithAck('reaction',{emoji:'🍿'})).ok)
+  await guest.socket.emitWithAck('clock')
+  assert.deepEqual(images, [image])
+  assert.deepEqual(reactions, [{memberId:session.selfId, emoji:'🍿'}])
+  assert.equal((await join()).messages[0].image, image)
+})
 
 test('Приглашение, серверный таймлайн, поздний вход и права гостя', async t => {
   const { host, roomId, session, client, join } = await fixture(t)
