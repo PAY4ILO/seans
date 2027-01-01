@@ -128,6 +128,16 @@ export function useSession() {
       bookmark(data)
       samples = []
       sample(sent, data.now)
+      // Admission includes storage and password verification. Re-sample
+      // immediately so it cannot skew playback for the first 12 seconds.
+      const connection = socket.id
+      for (const delay of [0, 400, 1200]) window.setTimeout(() => {
+        if (!socket.connected || connection !== socket.id) return
+        const start = performance.now()
+        socket.timeout(4000).emit('clock', (err, now) => {
+          if (!err && connection === socket.id && Number.isFinite(now)) sample(start, now)
+        })
+      }, delay)
       ticket.current = { name: input.name, roomId: data.room.id, token: data.token }
       remember(ticket.current)
       const path = roomPath(data.room.id)

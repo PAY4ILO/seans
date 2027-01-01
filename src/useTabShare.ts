@@ -1,3 +1,4 @@
+import {fileSource} from './Movie'
 import { useEffect, useRef, useState } from 'react'
 import type { Room, ServerEvents, Share, Signal, Watch } from '../shared/protocol'
 import type { Notice } from './common'
@@ -15,6 +16,7 @@ type View = {
   error: string
 }
 type State = View & {
+  movie?: HTMLVideoElement
   selectedId: string
   capture: MediaStream | null
   screen: boolean
@@ -73,6 +75,7 @@ class TabCast {
   private selectedId = ''
   private view = empty
   private capture: MediaStream | null = null
+  private movie?: ReturnType<typeof fileSource>
   private screen = false
   private incoming: MediaStream | null = null
   private pending = false
@@ -123,9 +126,9 @@ class TabCast {
       const audio = hasAudio(capture) ? 'со звуком' : 'без звука'
       const relay = this.relays.size ? ' · Через узел комнаты: ' + this.relays.size : ''
       this.view = { ...empty, stream: capture,
-        status: (screen ? 'Показываете экран ' : 'Показываете вкладку ') + audio + relay }
+        status: (this.movie ? 'Показываете фильм ' : screen ? 'Показываете экран ' : 'Показываете вкладку ') + audio + relay }
     }
-    this.render({ ...this.view, capture, screen, pending, selectedId, network })
+    this.render({ ...this.view, movie:this.movie?.el, capture, screen, pending, selectedId, network })
   }
 
   private disconnect = () => {
@@ -156,6 +159,8 @@ class TabCast {
     for (const p of this.peers.values()) if (p.sending) this.remove(p)
     for (const relay of this.relays.values()) relay.stop()
     this.relays.clear()
+    this.movie?.close()
+    this.movie = undefined
     release(this.capture)
     this.capture = null
     if (androidApp) stopAndroid()
@@ -253,10 +258,10 @@ class TabCast {
     } finally { this.reading = false }
   }
 
-  async start(screen = false) {
+  async start(screen = false, file?: File) {
     if (this.pending || this.ownId || !socket.connected || !this.canShare) return
     if (!window.isSecureContext) return this.notify('Для показа нужен HTTPS или localhost.')
-    if ((!window.RTCPeerConnection && !window.MediaRecorder) || (!androidApp && !navigator.mediaDevices?.getDisplayMedia)) {
+    if ((!window.RTCPeerConnection && !window.MediaRecorder) || (!file && !androidApp && !navigator.mediaDevices?.getDisplayMedia)) {
       return this.notify('Для показа используйте приложение Android или Chrome или Edge на компьютере.')
     }
     this.screen = screen
@@ -271,21 +276,23 @@ class TabCast {
         monitorTypeSurfaces: screen ? 'include' : 'exclude', systemAudio: screen ? 'include' : 'exclude',
         windowAudio: screen ? 'window' : 'exclude',
       }
-      const stream = androidApp && screen ? await captureAndroid(q.height, q.fps)
+      if (file) this.movie = fileSource(file)
+      const stream = this.movie ? await this.movie.open() : androidApp && screen ? await captureAndroid(q.height, q.fps)
         : await navigator.mediaDevices.getDisplayMedia(captureOptions)
       if (revision !== this.revision) return release(stream)
       this.capture = stream
       const video = stream.getVideoTracks()[0]
       // Picker options are only hints. Never publish an unverified surface.
       const surface = video?.getSettings().displaySurface
-      if (!screen && surface !== 'browser') {
+      if (!video) throw Error('В файле нет видеодорожки.')
+      if (!file && !screen && surface !== 'browser') {
         throw new Error('Для показа выберите отдельную вкладку браузера. Окно и весь экран не передаются.')
       }
-      if (screen && !androidApp && surface !== 'window' && surface !== 'monitor') {
+      if (!file && screen && !androidApp && surface !== 'window' && surface !== 'monitor') {
         throw new Error('Выберите окно или весь экран. Для вкладок есть отдельная кнопка.')
       }
       if ('contentHint' in video) video.contentHint = 'motion'
-      if (!androidApp && video.applyConstraints) {
+      if (!file && !androidApp && video.applyConstraints) {
         try {
           await video.applyConstraints({
             ...constraints(q), frameRate: { min: 20, ideal: q.fps, max: q.fps },
@@ -297,6 +304,10 @@ class TabCast {
         throw new Error('Не удалось начать показ. Проверьте соединение и выберите источник снова.')
       }
       video.onended = this.stop
+      if (this.movie) {
+        this.movie.el.onended = this.stop
+        this.movie.el.onerror = () => { this.stop(); this.notify('Воспроизведение файла прервано.') }
+      }
       const audio = stream.getAudioTracks()[0]
       if (audio) audio.onended = () => { this.update(); this.notify(audioHint) }
       const result = await socket.timeout(8000).emitWithAck('source', { kind: 'screen' })
@@ -306,7 +317,7 @@ class TabCast {
       this.pending = false
       this.select(this.ownId)
       this.update()
-      if (!audio || audio.readyState === 'ended') this.notify(audioHint)
+      if (!file && (!audio || audio.readyState === 'ended')) this.notify(audioHint)
     } catch (e) {
       if (revision !== this.revision) return
       this.stop()
@@ -552,6 +563,7 @@ export function useTabShare(room: Room, selfId: string, connected: boolean, iceS
     },
     select: (id: string) => cast.current?.select(id),
     start: async () => { await cast.current?.start() },
+    startMovie: async (file: File) => { await cast.current?.start(true,file) },
     startScreen: async () => { await cast.current?.start(true) },
     stop: () => cast.current?.stop(),
     retry: () => cast.current?.retry(),

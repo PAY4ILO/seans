@@ -1,3 +1,4 @@
+import {MovieControls} from './Movie'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Pause, Play, Download, PanelsTopLeft, PictureInPicture2, Monitor, Volume2, VolumeX } from 'lucide-react'
@@ -185,6 +186,7 @@ export function Screen({room,share,allowed,notify,install}:{room:Room;host:boole
       {overlay}
       <ReactionLayer />
     </LiveView>,popup.document.body)}
+    {share.movie && <MovieControls source={share.movie}/>}
     <div className="media-bar live-bar"><div className="soft" data-testid="share-status">{share.status}{linked?' · '+(playing?'Идёт видео':'Пауза'):''}</div>
       {pip.supported&&(!androidApp||!own)&&<button className="secondary" data-testid="share-pip"
         onClick={pip.toggle} disabled={!started&&!pip.floating} aria-pressed={pip.floating}
@@ -197,7 +199,7 @@ export function Screen({room,share,allowed,notify,install}:{room:Room;host:boole
     </div>
     <ShareStats share={share} video={video}/>
     {share.canShare&&<ShareSettings share={share}/>}
-    {own&&!share.hasAudio&&<div className="warning" data-testid="share-no-audio">Видео без звука. Включите передачу аудио при выборе источника, если она доступна.</div>}
+    {own&&!share.movie&&!share.hasAudio&&<div className="warning" data-testid="share-no-audio">Видео без звука. Включите передачу аудио при выборе источника, если она доступна.</div>}
     {own&&!share.screen&&!own.media.remote&&<div className="soft">Для общей паузы подключите видео через значок расширения на вкладке с фильмом. <button className="positive" onClick={install}>Установить расширение</button></div>}
   </>
 }

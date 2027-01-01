@@ -1,9 +1,10 @@
+import { DeviceButton } from './Devices'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowRight, CircleHelp, Dices, Headphones, Link2, LockKeyhole, Settings2, Bookmark, MessageCircle, Plus, Radio, RefreshCw, UsersRound, X } from 'lucide-react'
 import '@fontsource-variable/manrope'
 import { useSession } from './connection'
-import { direct, home, packaged, roomPath } from './routes'
+import { direct, home, desktop, packaged, roomPath } from './routes'
 import { AVATARS } from '../shared/protocol'
 import { readProfile, saveProfile, library, forget, ownerKey } from './library'
 import { Brand, Dialog } from './common'
@@ -23,7 +24,7 @@ function Help({ close }: { close: () => void }) {
     <div className="help-row"><UsersRound /><div><h3>Создайте комнату</h3>
       <p>Задайте ник и поделитесь ссылкой с друзьями. Создатель держит комнату открытой во время просмотра. Постоянную комнату можно запустить снова на том же устройстве.</p></div></div>
     <div className="help-row"><Link2 /><div><h3>Добавьте видео</h3>
-      <p>Добавьте ссылку на видео, выберите свою копию файла или покажите вкладку со звуком. В «Очереди» можно голосовать за следующую серию и включить проверку готовности.</p></div></div>
+      <p>«Показать файл» передаёт фильм со звуком с вашего компьютера. Для синхронного просмотра без трансляции выберите «Добавить видео» и вставьте прямую ссылку или откройте одинаковые файлы. В «Очереди» можно голосовать за следующую серию и включить проверку готовности.</p></div></div>
     <div className="help-row"><Headphones /><div><h3>Смотрите и общайтесь</h3>
       <p>Ведущий запускает видео для всей комнаты. Пишите в чат или войдите в голос. Для микрофона нажмите Ctrl + Shift + M, для демонстрации — Ctrl + Shift + S.</p></div></div>
     {direct && <p>Комната работает напрямую по WebRTC. Для поиска собеседников используются публичные узлы Nostr и STUN. Участники могут видеть сетевые адреса друг друга. Передавайте ссылку только друзьям.</p>}
@@ -65,6 +66,7 @@ function App() {
     <header className="welcome-nav">
       <Brand />
       {!mobile && !packaged && <button className="install-open" onClick={()=>setInstall(true)}>Установить расширение</button>}
+      {desktop && <DeviceButton/>}
       <InstallApp />
       <button className="help-button how-it-works" onClick={() => setHelp(true)} aria-label="Как это работает?">
         <CircleHelp /><span>Как это работает?</span>

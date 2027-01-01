@@ -444,3 +444,34 @@ for (const [mode, reason] of [
     } finally { await guest.close() }
   })
 }
+test('Файл ведущего воспроизводится у гостя без второй копии', async ({page: host,browser})=>{
+  const guest=await browser.newPage()
+  try {
+    await enter(host,'Аня')
+    await enter(guest,'Ян',host.url())
+    await host.getByTestId('movie-file').setInputFiles(process.env.MOVIE_SAMPLE || join(import.meta.dirname, 'sample.mp4'))
+    const toggle=host.getByTestId('movie-toggle')
+    await expect(toggle).toContainText('Запустить фильм')
+    await toggle.click()
+    const received=guest.locator('video')
+    await expect.poll(()=>received.evaluate((v:HTMLVideoElement)=>v.getVideoPlaybackQuality().totalVideoFrames)).toBeGreaterThan(3)
+    if (process.env.MOVIE_SAMPLE) {
+      await expect.poll(()=>received.evaluate(async (v:HTMLVideoElement)=>{
+        const ac=new AudioContext()
+        const a=ac.createAnalyser()
+        ac.createMediaStreamSource(v.srcObject as MediaStream).connect(a)
+        await new Promise(r=>setTimeout(r,200))
+        const pcm=new Float32Array(a.fftSize)
+        a.getFloatTimeDomainData(pcm)
+        await ac.close()
+        return pcm.some(n=>Math.abs(n)>.001)
+      })).toBe(true)
+    }
+    await toggle.click()
+    await expect(toggle).toContainText('Запустить фильм')
+    await host.getByLabel('Позиция трансляции фильма').click()
+    await toggle.click()
+    await host.getByTestId('share-stop').click()
+    await expect(guest.getByTestId('share-status')).toHaveCount(0)
+  } finally {await guest.close()}
+})

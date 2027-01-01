@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Сеанс")]
 [assembly: AssemblyProduct("Сеанс")]
 [assembly: AssemblyDescription("Совместный просмотр, демонстрация и голосовой чат")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
 
 internal static class Seans
 {

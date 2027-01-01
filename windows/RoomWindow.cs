@@ -25,7 +25,7 @@ internal sealed class RoomWindow : Form
     readonly ToolStripMenuItem update = new ToolStripMenuItem("Проверить обновления");
     readonly Timer timeout = new Timer { Interval = 30000 };
     readonly bool test;
-    bool pip, full, inRoom, checking;
+    bool pinned, pip, full, inRoom, checking;
     Rectangle bounds;
     FormWindowState previous;
     internal int Result { get; private set; }
@@ -62,6 +62,18 @@ internal sealed class RoomWindow : Form
             restore.Visible = false;
             restore.Click += delegate { Compact(false); ShowRoom(); };
             menu.Items.Add(restore);
+            menu.Items.Add("Скопировать приглашение", null, delegate {
+                if (!inRoom || web.CoreWebView2 == null || !Trusted(web.CoreWebView2.Source)) return;
+                var match = Regex.Match(web.CoreWebView2.Source, @"[?&]room=([A-Za-z0-9_-]{22})(?:[&#]|$)");
+                if (!match.Success) return;
+                try {
+                    Clipboard.SetText("https://pay4ilo.github.io/seans/?room=" + match.Groups[1].Value);
+                    tray.ShowBalloonTip(1800, Text, "Приглашение скопировано", ToolTipIcon.Info);
+                } catch (ExternalException) { ShowRoom(); }
+            });
+            var pin = new ToolStripMenuItem("Поверх других окон") { CheckOnClick = true };
+            pin.CheckedChanged += delegate { pinned = pin.Checked; TopMost = pinned || pip; };
+            menu.Items.Add(pin);
             menu.Items.Add("Микрофон     Ctrl+Shift+M", null, delegate { Dispatch(Mic); });
             menu.Items.Add("Показ экрана     Ctrl+Shift+S", null, delegate { Dispatch(Share); });
             menu.Items.Add(new ToolStripSeparator());
@@ -117,7 +129,7 @@ internal sealed class RoomWindow : Form
     {
         var core = web.CoreWebView2;
         core.SetVirtualHostNameToFolderMapping(HostName, site, CoreWebView2HostResourceAccessKind.Deny);
-        core.Settings.UserAgent += " SeansWindows/2.0";
+        core.Settings.UserAgent += " SeansWindows/2.1";
         core.Settings.AreHostObjectsAllowed = false;
         core.Settings.IsStatusBarEnabled = false;
         core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e)
@@ -185,7 +197,7 @@ internal sealed class RoomWindow : Form
             {
                 if (!e.IsSuccess) throw new Exception("Navigation " + core.Source + " " + e.WebErrorStatus + " " + e.HttpStatusCode);
                 const string expression = "location.origin==='https://seans.invalid' && window.isSecureContext && " +
-                    "navigator.userAgent.includes('SeansWindows/2.0') && !!navigator.mediaDevices.getDisplayMedia && " +
+                    "navigator.userAgent.includes('SeansWindows/2.1') && !!navigator.mediaDevices.getDisplayMedia && !!HTMLVideoElement.prototype.captureStream && " +
                     "!!document.querySelector('[data-testid=nickname]')";
                 for (var i = 0; i < 30 && !IsDisposed; i++)
                 {
@@ -197,7 +209,7 @@ internal sealed class RoomWindow : Form
                             "field.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('[data-testid=enter]').click();");
                         for (var attempt = 0; attempt < 40 && !IsDisposed; attempt++)
                         {
-                            if (await core.ExecuteScriptAsync("!!document.querySelector('[data-testid=members]') && location.search.startsWith('?room=')") == "true")
+                            if (await core.ExecuteScriptAsync("!!document.querySelector('[data-testid=members]') && !!document.querySelector('[data-testid=show-movie]') && location.search.startsWith('?room=')") == "true")
                             {
                                 Result = 0;
                                 break;
@@ -298,7 +310,7 @@ internal sealed class RoomWindow : Form
     {
         if (full || enable == pip) return;
         pip = enable;
-        TopMost = pip;
+        TopMost = pinned || pip;
         restore.Visible = pip;
         if (pip)
         {

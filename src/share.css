@@ -38,3 +38,11 @@
   .cast-settings select { padding: 0 5px }
   .cast-settings > span { width: 100% }
 }
+.movie-controls {
+  display:flex; align-items:center; gap:12px; padding:10px 12px; border-radius:14px;
+  color:#d5e7f7; background:#182135; font-size:13px; font-variant-numeric:tabular-nums
+}
+.movie-controls input { min-width:40px; flex:1; accent-color:var(--mint); cursor:pointer }
+.movie-controls .primary { min-height:36px; padding:6px 14px; font-size:14px }
+.movie-controls svg { width:16px; height:16px }
+@media(max-width:600px){ .movie-controls { flex-wrap:wrap } .movie-controls .primary { width:100% } }

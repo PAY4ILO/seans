@@ -7,7 +7,7 @@ import { ownerKey } from './library'
 import { invitation } from './routes'
 
 const iceServers: RTCIceServer[] = [{urls:['stun:stun.l.google.com:19302','stun:stun.cloudflare.com:3478']}]
-const relays = ['wss://relay.nostr.com','wss://relay.primal.net','wss://relay.angor.io']
+export const relays = ['wss://relay.nostr.com','wss://relay.primal.net','wss://relay.angor.io']
 const maxPacket = 5 * 1024 * 1024
 type Handler = (...args: any[]) => void
 type Packet = [string, number, unknown[]]
@@ -197,17 +197,27 @@ class DirectClient extends Endpoint {
         else void deliver()
       }
     }
+    // A peer may announce itself before its remote action handlers are
+    // ready. Retry the same challenge until verified or disconnected.
+    const challenge = (peerId:string, nonce:string, retries=3) => {
+      if (this.connected || this.mesh!==mesh || nonces.get(peerId)!==nonce) return
+      void hello.send(nonce,{target:peerId}).catch(()=>{})
+      if (retries) setTimeout(()=>challenge(peerId,nonce,retries-1), 2400)
+    }
     mesh.onPeerJoin(({peerId}) => {
       if (this.local || this.connected || this.mesh !== mesh) return
       const nonce = randomToken(24)
       nonces.set(peerId,nonce)
-      void hello.send(nonce,{target:peerId}).catch(()=>{})
+      challenge(peerId,nonce)
     })
+    const lastProof = new Map<string,number>()
     hello.onMessage(async (nonce,{peerId}) => {
       if (!this.serving || !this.key || this.mesh!==mesh || typeof nonce!=='string' || !/^[\w-]{32}$/.test(nonce)) return
-      if (this.peers.get(peerId)?.connected) return
       const channel = channelId(mesh,peerId,true)
       if (!channel) return
+      const now = performance.now()
+      if (now - (lastProof.get(peerId) ?? -Infinity) < 1000) return
+      lastProof.set(peerId, now)
       const signature = await signHost(this.key,nonce + '/' + channel)
       if (!this.serving || this.mesh!==mesh || !mesh.getPeers()[peerId]) return
       if (!this.peers.get(peerId)?.connected) {
@@ -239,6 +249,7 @@ class DirectClient extends Endpoint {
     mesh.onPeerLeave(({peerId})=>{
       if (this.mesh !== mesh) return
       nonces.delete(peerId)
+      lastProof.delete(peerId)
       this.peers.get(peerId)?.disconnect()
       this.peers.delete(peerId)
       if (this.upstream===peerId) {

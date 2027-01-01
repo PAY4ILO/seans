@@ -13,7 +13,11 @@ function readFlag(key: string, fallback: boolean) {
 function saveFlag(key: string, value: boolean) {
   try { localStorage.setItem('seans:' + key, String(value)) } catch { /* Private mode */ }
 }
-const microphone = (noiseSuppression: boolean): MediaTrackConstraints => ({
+export function preferredMic() {
+  try { return localStorage.getItem('seans:input') || '' } catch { return '' }
+}
+export const microphone = (noiseSuppression: boolean): MediaTrackConstraints => ({
+  deviceId: preferredMic() ? {ideal:preferredMic()} : undefined,
   channelCount: 1, echoCancellation: true, noiseSuppression, autoGainControl: true,
 })
 

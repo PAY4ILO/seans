@@ -41,7 +41,7 @@ internal static class Updates
         using (var handler = new HttpClientHandler { AllowAutoRedirect = false })
         using (var client = new HttpClient(handler))
         {
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("Seans-Windows/2.0");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Seans-Windows/2.1");
             client.Timeout = TimeSpan.FromSeconds(45);
             client.MaxResponseContentBufferSize = limit;
             var uri = new Uri(url);

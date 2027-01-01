@@ -179,7 +179,7 @@ export function Player({ room, host, connected, notify, allowed, canSeek, share 
       {!media ? <div className="stage-empty">
         <div className="projector"><Clapperboard /></div>
         <h2>{host ? 'Что посмотрим?' : 'Ждём видео'}</h2>
-        <p>{host ? (mobile ? 'Добавьте ссылку на видео или выберите файл на телефоне.' : desktop ? 'Добавьте видео или покажите окно или весь экран.' : 'Добавьте видео или покажите вкладку, окно или весь экран.') :
+        <p>{host ? (mobile ? 'Добавьте ссылку на видео или выберите файл на телефоне.' : desktop ? '«Показать файл» передаст фильм со звуком. Друзьям не нужна своя копия.' : 'Добавьте видео или покажите вкладку, окно или весь экран.') :
           hostName ? 'Ведущий ' + hostName + ' скоро добавит видео.' : 'Ждём возвращения ведущего.'}</p>
         {(host || share.canShare) && <div className="sources">{host && add}{cast}</div>}
       </div> : needFile ? <div className="stage-empty">

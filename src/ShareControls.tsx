@@ -1,5 +1,5 @@
-import { useEffect, useState, type RefObject } from 'react'
-import { Monitor, MonitorUp, Signal, SlidersHorizontal, Square } from 'lucide-react'
+import { useRef, useEffect, useState, type RefObject } from 'react'
+import { Film, Monitor, MonitorUp, Signal, SlidersHorizontal, Square } from 'lucide-react'
 import { androidApp, androidDownload, mobile } from './androidCapture'
 import { desktop } from './routes'
 import { Dialog } from './common'
@@ -31,6 +31,7 @@ export function ShareSettings({share}: { share: TabShare }) {
 }
 
 export function ShareButtons({share, connected}: { share: TabShare; connected: boolean }) {
+  const file = useRef<HTMLInputElement>(null)
   const [chooseScreen, setChooseScreen] = useState(false)
   useEffect(() => {
     if (!connected || mobile) return
@@ -53,6 +54,17 @@ export function ShareButtons({share, connected}: { share: TabShare; connected: b
   if (share.own) return <button className="danger" data-testid="share-stop" onClick={share.stop}
     title="Завершить свой показ · Ctrl+Shift+S"><Square size={16}/>Завершить показ</button>
   return <>
+    {!mobile && 'captureStream' in HTMLVideoElement.prototype && <>
+      <input hidden type="file" data-testid="movie-file" ref={file} accept="video/mp4,video/webm,.mp4,.webm" onChange={event=>{
+        const movie = event.target.files?.[0]
+        event.target.value = ''
+        if (movie) void share.startMovie(movie)
+      }}/>
+      <button className="secondary" data-testid="show-movie" disabled={!connected || share.pending}
+        title="Передать видео и звук из файла. Зрителям не нужна своя копия." onClick={()=>file.current?.click()}>
+        <Film/><span>Показать файл</span>
+      </button>
+    </>}
     {!mobile && !desktop && <button data-testid="share-tab" className="secondary" disabled={!connected || share.pending}
       title="Включите звук вкладки. Если прямая связь недоступна, показ пойдёт через узел комнаты без записи." onClick={share.start}>
       <MonitorUp/><span>{share.pending && !share.screen ? 'Выберите вкладку…' : 'Показать вкладку'}</span></button>}
